@@ -34,6 +34,9 @@ try:
         DEFAULT_SESSION_ENV,
     )
     from ._config import (
+        excluded_by_no_proxy as _excluded_by_no_proxy,
+    )
+    from ._config import (
         item_ids as _item_ids,
     )
     from ._config import (
@@ -68,6 +71,9 @@ except ImportError:
     # import this file on its own, with no parent package).
     from _config import (
         DEFAULT_SESSION_ENV,
+    )
+    from _config import (
+        excluded_by_no_proxy as _excluded_by_no_proxy,
     )
     from _config import (
         item_ids as _item_ids,
@@ -123,7 +129,10 @@ _FILE_SCHEME_PREFIX = "file://"
 _ENV_SCHEME_PREFIX = "env:"
 _BOOTSTRAP_KEYS = ("client_id", "client_secret", "master_password")
 # bw is a Node program: it trusts a private CA only through NODE_EXTRA_CA_CERTS
-# (it ignores SSL_CERT_FILE) and reads lowercase proxy variables.
+# (it ignores SSL_CERT_FILE) and proxies every request through
+# `http_proxy || https_proxy`, lowercase only; it never reads no_proxy, so the
+# plugin applies it (see _direct_connection_env). The no_proxy names stay here
+# so that they are protected: a vault field must not change where bw connects.
 _BW_PASSTHROUGH_ENV = (
     "NODE_EXTRA_CA_CERTS",
     "http_proxy",
@@ -133,6 +142,8 @@ _BW_PASSTHROUGH_ENV = (
     "HTTPS_PROXY",
     "NO_PROXY",
 )
+_BW_PROXY_ENV = ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")
+_NO_PROXY_ENV = ("no_proxy", "NO_PROXY")
 _BOOTSTRAP_VALUE_DESCRIPTION = (
     "a `file:///absolute/path` secret file, `env:NAME`, or the literal value"
 )
@@ -306,8 +317,16 @@ class VaultwardenSource(SecretSource):
                 result.error_kind = bootstrapped
                 return result
             session, session_extra_env = bootstrapped
+            server_url = _configured_server_url(cfg)
 
-            synced = _run_bw(binary, ["sync"], session, session_extra_env, deadline)
+            synced = _run_bw(
+                binary,
+                ["sync"],
+                session,
+                session_extra_env,
+                deadline,
+                server_url=server_url,
+            )
             if synced is None or synced.returncode != 0:
                 error_kind = _error_kind(synced, deadline)
                 if error_kind not in (ErrorKind.AUTH_EXPIRED, ErrorKind.AUTH_FAILED):
@@ -329,7 +348,14 @@ class VaultwardenSource(SecretSource):
                     result.error_kind = bootstrapped
                     return result
                 session, session_extra_env = bootstrapped
-                synced = _run_bw(binary, ["sync"], session, session_extra_env, deadline)
+                synced = _run_bw(
+                    binary,
+                    ["sync"],
+                    session,
+                    session_extra_env,
+                    deadline,
+                    server_url=server_url,
+                )
                 if synced is None or synced.returncode != 0:
                     result.error = (
                         "bw could not synchronize the configured Vaultwarden vault"
@@ -339,7 +365,12 @@ class VaultwardenSource(SecretSource):
 
             for item_id in item_ids:
                 completed = _run_bw(
-                    binary, ["get", "item", item_id], session, session_extra_env, deadline
+                    binary,
+                    ["get", "item", item_id],
+                    session,
+                    session_extra_env,
+                    deadline,
+                    server_url=server_url,
                 )
                 if completed is None or completed.returncode != 0:
                     result.warnings.append(
@@ -416,18 +447,24 @@ class VaultwardenSource(SecretSource):
         time keeps any earlier failure (wrong password, timeout, a process
         killed mid-login) from leaving bw state that blocks the next attempt."""
         credentials = _read_bootstrap_credentials(cfg)
-        server_url = str(cfg.get("server_url") or "").strip()
+        server_url = _configured_server_url(cfg)
         if credentials is None or not server_url.startswith("https://"):
             return ErrorKind.NOT_CONFIGURED
 
         _invalidate_runtime_bootstrap(runtime_dir)
         runtime_env = _runtime_env_for(runtime_dir)
         configured = _run_cli(
-            binary, ["config", "server", server_url], runtime_env, deadline
+            binary,
+            ["config", "server", server_url],
+            runtime_env,
+            deadline,
+            server_url=server_url,
         )
         if configured is None or configured.returncode != 0:
             return _error_kind(configured, deadline)
-        observed_server = _run_cli(binary, ["config", "server"], runtime_env, deadline)
+        observed_server = _run_cli(
+            binary, ["config", "server"], runtime_env, deadline, server_url=server_url
+        )
         if observed_server is None or observed_server.returncode != 0:
             return _error_kind(observed_server, deadline)
         if not _same_server_url(observed_server.stdout, server_url):
@@ -442,6 +479,7 @@ class VaultwardenSource(SecretSource):
                 "BW_CLIENTSECRET": credentials["client_secret"],
             },
             deadline,
+            server_url=server_url,
         )
         if logged_in is None or logged_in.returncode != 0:
             return _error_kind(logged_in, deadline)
@@ -450,6 +488,7 @@ class VaultwardenSource(SecretSource):
             ["unlock", "--passwordenv", "BW_PASSWORD", "--raw"],
             {**runtime_env, "BW_PASSWORD": credentials["password"]},
             deadline,
+            server_url=server_url,
         )
         if unlocked is None or unlocked.returncode != 0:
             return _error_kind(unlocked, deadline)
@@ -508,13 +547,30 @@ def _run_bw(
     session: str,
     extra_env: dict[str, str],
     deadline: float,
+    *,
+    server_url: str,
 ):
     # bw only reads BW_SESSION; the child env is built from scratch, so there is
     # no name to collide with whatever session_env is configured.
-    return _run_cli(binary, args, {**extra_env, "BW_SESSION": session}, deadline)
+    return _run_cli(
+        binary,
+        args,
+        {**extra_env, "BW_SESSION": session},
+        deadline,
+        server_url=server_url,
+    )
 
 
-def _run_cli(binary: Path, args: list[str], extra_env: dict[str, str], deadline: float):
+def _run_cli(
+    binary: Path,
+    args: list[str],
+    extra_env: dict[str, str],
+    deadline: float,
+    *,
+    server_url: str,
+):
+    """Run one bw command against ``server_url``. The keyword is required, so
+    no bw process can skip the no_proxy decision."""
     remaining = _remaining_seconds(deadline)
     if remaining is None:
         return None
@@ -522,11 +578,34 @@ def _run_cli(binary: Path, args: list[str], extra_env: dict[str, str], deadline:
         return run_secret_cli(
             [str(binary), *args],
             allow_env=_BW_PASSTHROUGH_ENV,
-            extra_env=extra_env,
+            extra_env={**extra_env, **_direct_connection_env(server_url)},
             timeout=remaining,
         )
     except RuntimeError:
         return None
+
+
+def _direct_connection_env(server_url: str) -> dict[str, str]:
+    """Blank the proxy variables when no_proxy excludes the Vaultwarden host.
+
+    bw proxies every request through ``http_proxy || https_proxy`` and never
+    reads no_proxy, so a deployment whose no_proxy exempts an internal
+    Vaultwarden would still send that traffic to the proxy. Hermes forwards
+    the proxy variables itself (0.23+) and this plugin forwards them too, so
+    removing them from the allowlist would not help; run_secret_cli applies
+    ``extra_env`` last, and bw treats an empty value as unset. The values are
+    read from ``os.environ``, the environment run_secret_cli forwards from.
+    Tools disagree on whether no_proxy or NO_PROXY wins, so a host listed in
+    either goes direct.
+    """
+    no_proxy = ",".join(os.environ.get(name, "") for name in _NO_PROXY_ENV)
+    if not _excluded_by_no_proxy(server_url, no_proxy):
+        return {}
+    return dict.fromkeys(_BW_PROXY_ENV, "")
+
+
+def _configured_server_url(cfg: dict) -> str:
+    return str((cfg or {}).get("server_url") or "").strip()
 
 
 def _same_server_url(observed: str, configured: str) -> bool:

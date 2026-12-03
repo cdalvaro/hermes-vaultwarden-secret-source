@@ -13,7 +13,8 @@ against @bitwarden/cli 2026.x):
 
 Behaviour comes from $HOME/fake.json (``credentials``, ``item_id``,
 ``fields``, optional ``login_error``); every call is appended to
-$HOME/bw.log because run_secret_cli forwards no arbitrary variables.
+$HOME/bw.log, with whether it saw a CA bundle and the proxy variables bw
+reads, because run_secret_cli forwards no arbitrary variables.
 """
 
 import json
@@ -29,8 +30,16 @@ state_path = Path(os.environ["BITWARDENCLI_APPDATA_DIR"]) / "data.json"
 state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 state = json.loads(state_path.read_text()) if state_path.exists() else {}
 args = sys.argv[1:]
+# The proxy entries are None when unset and "" when blanked: real bw proxies
+# through `http_proxy || https_proxy`, so only a non-empty value counts.
 with (home / "bw.log").open("a") as log:
-    log.write(json.dumps({"args": args, "ca": "NODE_EXTRA_CA_CERTS" in os.environ}) + "\n")
+    entry = {
+        "args": args,
+        "ca": "NODE_EXTRA_CA_CERTS" in os.environ,
+        "https_proxy": os.environ.get("https_proxy"),
+        "http_proxy": os.environ.get("http_proxy"),
+    }
+    log.write(json.dumps(entry) + "\n")
 
 
 def done(stdout="", code=0, stderr=""):
