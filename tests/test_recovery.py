@@ -37,6 +37,17 @@ CREDENTIALS = {
     "client_secret": "client-secret",
     "master_password": "master-password",
 }
+PROXY = "http://proxy.example.test:3128"
+PROXY_ENV = (
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "all_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -76,11 +87,15 @@ def task(tmp_path: Path):
                 **overrides,
             }
 
-        def calls(self) -> list[list[str]]:
-            log = runtime / "bw.log"
-            if not log.exists():
+        def log(self) -> list[dict]:
+            """One entry per bw process: its args and what it saw (fake_bw.py)."""
+            path = runtime / "bw.log"
+            if not path.exists():
                 return []
-            return [json.loads(line)["args"] for line in log.read_text().splitlines()]
+            return [json.loads(line) for line in path.read_text().splitlines()]
+
+        def calls(self) -> list[list[str]]:
+            return [entry["args"] for entry in self.log()]
 
         def logins(self) -> int:
             return sum(args[:1] == ["login"] for args in self.calls())
@@ -90,6 +105,17 @@ def task(tmp_path: Path):
             path.write_text(json.dumps({**json.loads(path.read_text()), **changes}))
 
     return Task()
+
+
+@pytest.fixture
+def proxied(monkeypatch):
+    """An outbound proxy in the Hermes environment and no ambient exclusions;
+    each test sets its own no_proxy."""
+    for name in PROXY_ENV:
+        monkeypatch.delenv(name, raising=False)
+    for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+        monkeypatch.setenv(name, PROXY)
+    return monkeypatch
 
 
 def fetch(cfg: dict, home: Path):
@@ -239,3 +265,61 @@ def test_private_ca_bundle_is_forwarded_to_bw(task, tmp_path):
 
     log = (task.dir / "bw.log").read_text().splitlines()
     assert log and all(json.loads(line)["ca"] for line in log)
+
+
+def proxies_seen(log: list[dict]) -> set[tuple]:
+    """The distinct (https_proxy, http_proxy) pairs the bw processes saw.
+    Real bw proxies through `http_proxy || https_proxy` and never reads
+    no_proxy, so ("", "") is a direct connection."""
+    return {(entry["https_proxy"], entry["http_proxy"]) for entry in log}
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("no_proxy", "localhost,vaultwarden.example.test"),
+        ("NO_PROXY", " localhost , .Example.TEST "),
+    ],
+)
+def test_bw_connects_directly_to_a_server_no_proxy_excludes(
+    task, tmp_path, proxied, name, value
+):
+    proxied.setenv(name, value)
+
+    result = fetch(task.cfg(), tmp_path)
+
+    assert result.secrets == {"OPENAI_API_KEY": "sk-vault"}
+    log = task.log()
+    assert [entry["args"][0] for entry in log] == [
+        "config",
+        "config",
+        "login",
+        "unlock",
+        "sync",
+        "get",
+    ]
+    assert proxies_seen(log) == {("", "")}
+
+
+def test_a_reauthentication_also_connects_directly(task, tmp_path, proxied):
+    proxied.setenv("no_proxy", "vaultwarden.example.test")
+    assert fetch(task.cfg(), tmp_path).secrets
+    state = task.dir / ".bitwarden" / "data.json"
+    state.write_text(json.dumps({**json.loads(state.read_text()), "session": "gone"}))
+
+    result = fetch(task.cfg(), tmp_path)
+
+    assert result.secrets == {"OPENAI_API_KEY": "sk-vault"}
+    assert task.logins() == 2  # the stale-session sync and the re-bootstrap ran
+    assert proxies_seen(task.log()) == {("", "")}
+
+
+def test_bw_keeps_the_proxy_for_a_server_no_proxy_does_not_exclude(
+    task, tmp_path, proxied
+):
+    proxied.setenv("no_proxy", "localhost,other.example.test,example.test:8443")
+
+    result = fetch(task.cfg(), tmp_path)
+
+    assert result.secrets == {"OPENAI_API_KEY": "sk-vault"}
+    assert proxies_seen(task.log()) == {(PROXY, PROXY)}
