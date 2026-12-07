@@ -41,10 +41,16 @@ import vaultwarden_source as vw  # noqa: E402
 DEVICE_ID = "0b5e3f2a-6c1d-5e8f-9a7b-3c2d1e0f4a5b"
 
 
-def bw(runtime: Path, *args: str):
+def bw(runtime: Path, *args: str, server_url: str):
     """Run bw exactly as the plugin does: same helper, same environment."""
     deadline = time.monotonic() + 60
-    result = vw._run_cli(Path(BW), list(args), vw._runtime_env_for(runtime), deadline)
+    result = vw._run_cli(
+        Path(BW),
+        list(args),
+        vw._runtime_env_for(runtime),
+        deadline,
+        server_url=server_url,
+    )
     assert result is not None, f"bw {' '.join(args)} timed out or could not start"
 
     return result
@@ -123,7 +129,7 @@ def vaultwarden(tmp_path, monkeypatch):
 
 def test_login_presents_the_pinned_device_id(tmp_path, vaultwarden):
     url, devices = vaultwarden
-    assert bw(tmp_path, "config", "server", url).returncode == 0
+    assert bw(tmp_path, "config", "server", url, server_url=url).returncode == 0
     assert _runtime.pin_device_id(tmp_path, DEVICE_ID)
 
     login = vw._run_cli(
@@ -135,6 +141,7 @@ def test_login_presents_the_pinned_device_id(tmp_path, vaultwarden):
             "BW_CLIENTSECRET": "not-a-real-secret",
         },
         time.monotonic() + 60,
+        server_url=url,
     )
 
     assert login is not None and login.returncode != 0  # the stand-in rejects it

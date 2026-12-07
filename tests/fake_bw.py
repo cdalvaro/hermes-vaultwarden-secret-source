@@ -17,8 +17,9 @@ against @bitwarden/cli 2026.x):
 Behaviour comes from $HOME/fake.json (``credentials``, ``item_id``,
 ``fields``, optional ``login_error`` and ``app_id_key``, which simulates a bw
 that stores its app id under another key); every call is appended to
-$HOME/bw.log, with the device id it would present, because run_secret_cli
-forwards no arbitrary variables.
+$HOME/bw.log, with the device id it would present, whether it saw a CA bundle
+and the proxy variables bw reads, because run_secret_cli forwards no arbitrary
+variables.
 """
 
 import json
@@ -42,11 +43,15 @@ args = sys.argv[1:]
 if not (spec.get("lazy_app_id") and args[:2] == ["config", "server"]):
     state.setdefault(app_id_key, str(uuid.uuid4()))
 
+# The proxy entries are None when unset and "" when blanked: real bw proxies
+# through `http_proxy || https_proxy`, so only a non-empty value counts.
 with (home / "bw.log").open("a") as log:
     entry = {
         "args": args,
         "ca": "NODE_EXTRA_CA_CERTS" in os.environ,
         "device": state.get(app_id_key),
+        "https_proxy": os.environ.get("https_proxy"),
+        "http_proxy": os.environ.get("http_proxy"),
     }
     log.write(json.dumps(entry) + "\n")
 

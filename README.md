@@ -138,6 +138,20 @@ enabled, no secret source (this one included) can set them, so no vault field
 can change how `bw` reaches the vault. Values from `.env` and the shell still
 apply.
 
+`bw` sends every request through `http_proxy` or, when that is unset,
+`https_proxy`. It reads only those lowercase names and ignores `no_proxy`, so
+it would route traffic to an internal Vaultwarden through the proxy even when
+`no_proxy` exempts that host. Depending on the proxy, the requests then fail
+or internal traffic leaks to the proxy. The plugin applies `no_proxy` and
+`NO_PROXY` itself: when either one excludes the host of `server_url`, every
+`bw` command runs with empty proxy variables and connects directly. Entries
+are comma-separated and case-insensitive. `*` matches every host;
+`example.com`, `.example.com` and `*.example.com` match that domain and its
+subdomains; an IP address matches only itself; and `host:port` also requires
+the port (443 when `server_url` names none). CIDR ranges such as
+`10.0.0.0/8` are not supported, so list the Vaultwarden host or address
+itself.
+
 ### Device identity
 
 Vaultwarden records every `bw` login under a device id. An unknown id creates

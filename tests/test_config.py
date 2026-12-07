@@ -64,3 +64,76 @@ def test_configured_device_id_wins_in_canonical_form():
 def test_device_id_validation(value, valid):
     cfg = {} if value is None else {"device_id": value}
     assert _config.device_id_is_valid(cfg) is valid
+
+
+# bw ignores no_proxy, so the plugin decides with this matcher whether bw must
+# reach the Vaultwarden server directly.
+NO_PROXY_SERVER = "https://vw.example.com"
+
+
+@pytest.mark.parametrize(
+    ("no_proxy", "url"),
+    [
+        pytest.param("vw.example.com", NO_PROXY_SERVER, id="exact-host"),
+        pytest.param(
+            " localhost , VW.Example.COM ",
+            NO_PROXY_SERVER,
+            id="trimmed-case-insensitive",
+        ),
+        pytest.param("example.com", NO_PROXY_SERVER, id="domain-suffix"),
+        pytest.param(".example.com", NO_PROXY_SERVER, id="suffix-with-leading-dot"),
+        pytest.param(
+            ".example.com", "https://example.com", id="leading-dot-covers-the-domain"
+        ),
+        pytest.param(
+            "*.example.com", NO_PROXY_SERVER, id="suffix-with-leading-wildcard"
+        ),
+        pytest.param("*", NO_PROXY_SERVER, id="wildcard"),
+        pytest.param("localhost,*", NO_PROXY_SERVER, id="wildcard-entry-in-a-list"),
+        pytest.param(
+            "vw.example.com:443", NO_PROXY_SERVER, id="port-defaults-to-https-443"
+        ),
+        pytest.param(
+            "example.com:8443", "https://vw.example.com:8443/", id="explicit-port"
+        ),
+        pytest.param("10.0.0.5", "https://10.0.0.5:8443", id="ipv4-literal-any-port"),
+        pytest.param("fd00::5", "https://[fd00::5]/", id="bare-ipv6-literal"),
+        pytest.param(
+            "[FD00:0::5]:443", "https://[fd00::5]/", id="bracketed-ipv6-with-port"
+        ),
+        pytest.param(
+            "vw.example.com.", "https://vw.example.com./", id="fqdn-trailing-dot"
+        ),
+    ],
+)
+def test_no_proxy_excludes_the_server(no_proxy: str, url: str) -> None:
+    assert _config.excluded_by_no_proxy(url, no_proxy)
+
+
+@pytest.mark.parametrize(
+    ("no_proxy", "url"),
+    [
+        pytest.param("", NO_PROXY_SERVER, id="empty"),
+        pytest.param(" , ", NO_PROXY_SERVER, id="only-separators"),
+        pytest.param("localhost,other.example.com", NO_PROXY_SERVER, id="other-hosts"),
+        pytest.param("ample.com", NO_PROXY_SERVER, id="suffix-must-end-at-a-label"),
+        pytest.param(
+            "sub.vw.example.com", NO_PROXY_SERVER, id="subdomain-does-not-cover-parent"
+        ),
+        pytest.param("*.example.com", "https://vw.example.org", id="other-domain"),
+        pytest.param("vw.example.com:8443", NO_PROXY_SERVER, id="different-port"),
+        pytest.param(
+            "vw.example.com:443", "https://vw.example.com:8443", id="explicit-url-port"
+        ),
+        pytest.param(
+            "vw.example.com:https", NO_PROXY_SERVER, id="non-numeric-port-ignored"
+        ),
+        pytest.param("10.0.0.50", "https://10.0.0.5", id="other-ip"),
+        pytest.param("0.0.5", "https://10.0.0.5", id="ip-is-not-a-domain-suffix"),
+        pytest.param("10.0.0.0/8", "https://10.0.0.5", id="cidr-not-supported"),
+        pytest.param("[fd00::5", "https://[fd00::5]/", id="unclosed-bracket-ignored"),
+        pytest.param("*", "not a url", id="url-without-host"),
+    ],
+)
+def test_no_proxy_keeps_the_proxy_for_the_server(no_proxy: str, url: str) -> None:
+    assert not _config.excluded_by_no_proxy(url, no_proxy)
