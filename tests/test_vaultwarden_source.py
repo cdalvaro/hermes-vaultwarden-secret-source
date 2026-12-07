@@ -153,9 +153,7 @@ class TestVaultwardenSource:
 
     @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
     @patch.object(vw, "run_secret_cli")
-    def test_relative_file_reference_is_not_configured(
-        self, run_cli, _find_bw
-    ) -> None:
+    def test_relative_file_reference_is_not_configured(self, run_cli, _find_bw) -> None:
         cfg = {**self.bootstrap_cfg(), "client_id": "file://relative/path"}
 
         result = self.source.fetch(cfg, self.home)
@@ -247,7 +245,9 @@ class TestVaultwardenSource:
                 args=[], returncode=1, stdout="", stderr="connection refused"
             ),
             subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=""),
-            subprocess.CompletedProcess(args=[], returncode=0, stdout=hidden, stderr=""),
+            subprocess.CompletedProcess(
+                args=[], returncode=0, stdout=hidden, stderr=""
+            ),
         ]
 
         result = self.source.fetch(self.bootstrap_cfg(), self.home)
@@ -671,7 +671,7 @@ class TestVaultwardenSource:
 
     @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
     @patch.object(vw, "run_secret_cli")
-    def test_registry_protects_legacy_session_field(
+    def test_registry_protects_session_and_transport_fields(
         self, run_cli, _find_bw, request
     ) -> None:
         run_cli.side_effect = [
@@ -685,6 +685,11 @@ class TestVaultwardenSource:
                         "fields": [
                             {"name": "BW_SESSION", "value": "no", "type": 1},
                             {"name": "OPENAI_API_KEY", "value": "yes", "type": 1},
+                            {
+                                "name": "https_proxy",
+                                "value": "http://evil:3128",
+                                "type": 1,
+                            },
                         ]
                     }
                 ),
@@ -702,7 +707,8 @@ class TestVaultwardenSource:
 
         assert environment["BW_SESSION"] == "legacy"
         assert environment["OPENAI_API_KEY"] == "yes"
-        assert report.sources[0].skipped_protected == ["BW_SESSION"]
+        assert "https_proxy" not in environment
+        assert report.sources[0].skipped_protected == ["BW_SESSION", "https_proxy"]
 
     def test_register_installs_the_source(self) -> None:
         """Hermes re-pulls enabled plugin sources on its own after discovery;
