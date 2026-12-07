@@ -37,7 +37,7 @@ DEVICE_ID = "0b5e3f2a-6c1d-5e8f-9a7b-3c2d1e0f4a5b"
 
 def bw(runtime: Path, *args: str):
     """Run bw exactly as the plugin does: same helper, same environment."""
-    deadline = time.monotonic()
+    deadline = time.monotonic() + 60
     result = vw._run_cli(Path(BW), list(args), vw._runtime_env_for(runtime), deadline)
     assert result is not None, f"bw {' '.join(args)} timed out or could not start"
 

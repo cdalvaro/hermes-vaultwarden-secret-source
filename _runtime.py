@@ -101,7 +101,7 @@ def write_runtime_session(runtime_dir: Path, session: str) -> bool:
 
 
 def pin_device_id(runtime_dir: Path, device_id: str) -> bool:
-    """Make bw present ``devide_id`` to Vaultwarden as its device. Call it after
+    """Make bw present ``device_id`` to Vaultwarden as its device. Call it after
     bw has created its state (``bw config server``) and before ``bw login``.
 
     Returns False without touching anything when bw's state does not look the

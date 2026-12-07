@@ -16,7 +16,7 @@ against @bitwarden/cli 2026.x):
 
 Behaviour comes from $HOME/fake.json (``credentials``, ``item_id``,
 ``fields``, optional ``login_error`` and ``app_id_key``, which simulates a bw
-that scores its app id under another key); every call is appended to
+that stores its app id under another key); every call is appended to
 $HOME/bw.log, with the device id it would present, because run_secret_cli
 forwards no arbitrary variables.
 """
