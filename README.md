@@ -24,10 +24,10 @@ It does not use the `bws` CLI for Bitwarden Secrets Manager.
   and adopt the new one.
 - Every bootstrap starts from a clean, logged-out CLI state, so a failed
   attempt (wrong password, timeout, a process killed mid-login) never blocks
-  the next one. A clean state also means a fresh `bw` device id, so each
-  bootstrap shows up in Vaultwarden as a **new device** (and, with SMTP
-  configured, a "new device logged in" email). Expect one per fresh task and
-  one per re-bootstrap after a failure or an expired session.
+  the next one. The plugin then gives `bw` the same device id every time
+  (see [Device identity](#device-identity)), so Vaultwarden sees one device
+  per deployment instead of a new one, with a "new device logged in" email,
+  for every fresh task and every re-bootstrap.
 - Failures are fail-open for Hermes startup and produce only safe,
   non-interactive diagnostics.
 - Hermes reads the vault when a process starts (and again on some later
@@ -46,10 +46,11 @@ item available to it.
 Create a dedicated non-human Vaultwarden account for Hermes. Keep its personal
 vault empty and grant it **read-only** access only to the shared collection(s)
 containing the required secrets. Do not use a personal, administrator, or
-broadly shared account. Use a separate API key and master password for this
-account; mount those values only into the Hermes task. When retiring the
-deployment, revoke collection access and rotate or revoke the bootstrap
-credentials.
+broadly shared account, and prefer one such account per Hermes deployment, so
+each can be scoped and revoked on its own. Use a separate API key and master
+password for this account; mount those values only into the Hermes task. When
+retiring the deployment, revoke collection access and rotate or revoke the
+bootstrap credentials.
 
 ### What the security boundary is
 
@@ -70,14 +71,14 @@ The account's scope is the boundary, not file permissions:
 The source is opt-in. Configure it under `secrets.vaultwarden` in the Hermes
 configuration. A working configuration requires every parameter below.
 
-| Parameter | Requirement | Purpose |
-| --- | --- | --- |
-| `enabled` | `true` | Enables this secret source. |
-| `server_url` | An `https://` URL | Self-hosted Vaultwarden endpoint. |
-| `client_id` | Non-empty value | Bitwarden API client ID for the dedicated account. |
-| `client_secret` | Non-empty value | Bitwarden API client secret for the dedicated account. |
-| `master_password` | Non-empty value | Master password for the dedicated account. |
-| `item_ids` | Non-empty list of unique UUIDs | Vaultwarden items to load, in order. |
+| Parameter         | Requirement                    | Purpose                                                |
+| ----------------- | ------------------------------ | ------------------------------------------------------ |
+| `enabled`         | `true`                         | Enables this secret source.                            |
+| `server_url`      | An `https://` URL              | Self-hosted Vaultwarden endpoint.                      |
+| `client_id`       | Non-empty value                | Bitwarden API client ID for the dedicated account.     |
+| `client_secret`   | Non-empty value                | Bitwarden API client secret for the dedicated account. |
+| `master_password` | Non-empty value                | Master password for the dedicated account.             |
+| `item_ids`        | Non-empty list of unique UUIDs | Vaultwarden items to load, in order.                   |
 
 Each bootstrap credential can independently be configured in one of three
 forms:
@@ -117,22 +118,57 @@ UUID; the plugin always passes the canonical lowercase, hyphenated form to
 
 ### Optional parameters
 
-| Parameter | Default | Use it when |
-| --- | --- | --- |
-| `binary` | `$HERMES_HOME/bin/bw`, then `PATH` | The trusted `bw` executable is elsewhere. The configured path must be absolute and executable. |
-| `runtime_dir` | `$TMPDIR/hermes-vaultwarden` | The task needs a different absolute, writable, task-local ephemeral directory. Do not use a persistent or shared volume. |
-| `timeout_seconds` | `90` | The full fetch needs a different positive timeout. |
-| `override_existing` | `true` | Existing non-protected environment values should win; set it to `false`. |
-| `session_env` | `BW_SESSION` | Legacy. An extra variable name protected from Vaultwarden; `bw` always receives the session as `BW_SESSION`. |
+| Parameter           | Default                                   | Use it when                                                                                                                                         |
+| ------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `binary`            | `$HERMES_HOME/bin/bw`, then `PATH`        | The trusted `bw` executable is elsewhere. The configured path must be absolute and executable.                                                      |
+| `runtime_dir`       | `$TMPDIR/hermes-vaultwarden`              | The task needs a different absolute, writable, task-local ephemeral directory. Do not use a persistent or shared volume.                            |
+| `timeout_seconds`   | `90`                                      | The full fetch needs a different positive timeout.                                                                                                  |
+| `override_existing` | `true`                                    | Existing non-protected environment values should win; set it to `false`.                                                                            |
+| `session_env`       | `BW_SESSION`                              | Legacy. An extra variable name protected from Vaultwarden; `bw` always receives the session as `BW_SESSION`.                                        |
+| `device_id`         | Derived from `server_url` and `client_id` | Several deployments share one Vaultwarden account, or the device id must not be derivable. Must be a UUID; see [Device identity](#device-identity). |
 
 The plugin never downloads `bw`. Install the official CLI before enabling the
-source.
+source; the plugin is tested with `@bitwarden/cli` 2026.6.0 and later.
 
 `bw` is a Node program: to trust a private CA (step-ca, mkcert, an internal
 CA) set `NODE_EXTRA_CA_CERTS` in the Hermes environment, since `bw` ignores
 `SSL_CERT_FILE`. The plugin forwards it, along with the standard proxy
-variables, to `bw`. These variables are protected too: no vault field can
-change how `bw` reaches the vault.
+variables, to `bw`. These variables are protected too: while this source is
+enabled, no secret source (this one included) can set them, so no vault field
+can change how `bw` reaches the vault. Values from `.env` and the shell still
+apply.
+
+### Device identity
+
+Vaultwarden records every `bw` login under a device id. An unknown id creates
+a new device and, with SMTP configured, sends a "new device logged in" email.
+`bw` keeps that id in its own state, which every bootstrap wipes, so the plugin
+writes a stable id into that state before logging in. `bw` 2026.10 and later
+create the id on `config server`; older releases create it on `login`, but use
+one that is already there, so the same approach works on both:
+
+- By default the id is derived from `server_url` and the API `client_id`, so
+  every task and every re-bootstrap of a deployment is the same device.
+  Deployments that share a Vaultwarden account therefore share a device: give
+  each its own account, or at least its own `device_id` (for example from
+  `uuidgen`).
+- Once set, keep `device_id` unchanged: a new value is a new device.
+- The id identifies the device; it does not authenticate it, and knowing it
+  gives no access. It needs no secret store, but do not publish it: someone
+  holding a stolen API key could log in under it and skip the new-device
+  email. A derived id cannot prevent that against someone who knows this
+  plugin; a random `device_id` can, as long as it does not leak with the key.
+  For detection, prefer alerting on API-key logins of this account from
+  unexpected IP addresses in Vaultwarden's log: a source address cannot be
+  copied the way an id can.
+- The device is named after the platform (`linux`); `bw` offers no way to
+  change it.
+
+This relies on how `bw` stores its state, which is not a documented interface.
+If a `bw` release changes it, the plugin falls back to `bw`'s own random id
+(one new device per bootstrap again) instead of failing. When it does not
+recognise the state at all, it also logs a warning. Either way, the contract
+check described in [Local validation](#local-validation) fails in CI.
 
 ## Vault setup and runtime behavior
 
@@ -150,6 +186,7 @@ change how `bw` reaches the vault.
    # starting from an empty task-local CLI state
    bw config server 'https://vaultwarden.example.com'
    bw config server # verify the HTTPS URL persisted before sending credentials
+   # write the deployment's device id into bw's state (see "Device identity")
    bw login --apikey
    bw unlock --passwordenv BW_PASSWORD --raw
    bw sync
@@ -192,13 +229,37 @@ and `uv.lock`.
 
 Run the hermetic test suite against a compatible Hermes source checkout. The
 conformance test imports Hermes' own test helpers, so an installed runtime
-alone is not enough:
+alone is not enough. A sparse checkout of the pinned release with the folders
+CI uses is enough (about 5 MB):
 
 ```bash
-PYTHONPATH=/path/to/hermes-agent \
+git clone --depth 1 --filter=blob:none --sparse --branch v0.22.7 \
+  https://github.com/NousResearch/hermes-agent.git ../hermes-agent
+git -C ../hermes-agent sparse-checkout set --no-cone /agent/secret_sources \
+  /agent/provider_registry.py /hermes_constants.py /utils /tests/__init__.py \
+  /tests/secret_sources
+
+PYTHONPATH="$PWD/../hermes-agent" \
   PYTHONDONTWRITEBYTECODE=1 \
   uv run --group dev pytest tests/
 ```
+
+`tests/test_bw_contract.py` checks, against the real CLI, the undocumented `bw`
+behaviour that device id pinning relies on: it logs in to a local HTTPS
+stand-in for Vaultwarden and checks the device id that `bw` presents. It is
+skipped unless `BW_CONTRACT_BINARY` points at a `bw` executable, and it needs
+`openssl` for the stand-in's certificate. `bw`'s state goes to a temporary
+directory, so it never touches a real `bw` login:
+
+```bash
+BW_CONTRACT_BINARY="$(command -v bw)" PYTHONPATH="$PWD/../hermes-agent" \
+  uv run --group dev pytest tests/test_bw_contract.py
+```
+
+CI runs it in one matrix cell against two releases: the latest
+`@bitwarden/cli`, so a new release that breaks it shows up within a week
+through the weekly run, and the oldest supported one (`BW_OLDEST_SUPPORTED` in
+the workflow), so a change never stops working on the releases still in use.
 
 ## License
 

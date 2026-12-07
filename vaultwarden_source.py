@@ -9,6 +9,7 @@ shared Hermes volume, and is discarded when the container is replaced or resched
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -34,6 +35,12 @@ try:
         DEFAULT_SESSION_ENV,
     )
     from ._config import (
+        device_id as _device_id,
+    )
+    from ._config import (
+        device_id_is_valid as _device_id_is_valid,
+    )
+    from ._config import (
         item_ids as _item_ids,
     )
     from ._config import (
@@ -47,6 +54,9 @@ try:
     )
     from ._runtime import (
         invalidate_runtime_bootstrap as _invalidate_runtime_bootstrap,
+    )
+    from ._runtime import (
+        pin_device_id as _pin_device_id,
     )
     from ._runtime import (
         prepare_runtime_dir as _prepare_runtime_dir,
@@ -70,6 +80,12 @@ except ImportError:
         DEFAULT_SESSION_ENV,
     )
     from _config import (
+        device_id as _device_id,
+    )
+    from _config import (
+        device_id_is_valid as _device_id_is_valid,
+    )
+    from _config import (
         item_ids as _item_ids,
     )
     from _config import (
@@ -83,6 +99,9 @@ except ImportError:
     )
     from _runtime import (
         invalidate_runtime_bootstrap as _invalidate_runtime_bootstrap,
+    )
+    from _runtime import (
+        pin_device_id as _pin_device_id,
     )
     from _runtime import (
         prepare_runtime_dir as _prepare_runtime_dir,
@@ -99,6 +118,8 @@ except ImportError:
     from _runtime import (
         write_runtime_session as _write_runtime_session,
     )
+
+logger = logging.getLogger(__name__)
 
 _DEFAULT_TIMEOUT_SECONDS = 90.0
 # A few spaced attempts ride out a Vaultwarden restart; all of them share the
@@ -220,6 +241,10 @@ class VaultwardenSource(SecretSource):
                 "description": f"Vaultwarden master password: {_BOOTSTRAP_VALUE_DESCRIPTION}",
                 "default": "",
             },
+            "device_id": {
+                "description": "Optional UUID bw presents as its Vaultwarden device; derived from server_url and client_id when empty",
+                "default": "",
+            },
             "runtime_dir": {
                 "description": "Absolute ephemeral directory shared by processes in one container task",
                 "default": str(_DEFAULT_RUNTIME_DIR),
@@ -260,6 +285,11 @@ class VaultwardenSource(SecretSource):
         session_env = _session_env(cfg)
         if not is_valid_env_name(session_env):
             result.error = "secrets.vaultwarden.session_env is not a valid environment variable name"
+            result.error_kind = ErrorKind.NOT_CONFIGURED
+            return result
+
+        if not _device_id_is_valid(cfg):
+            result.error = "secrets.vaultwarden.device_id must be a UUID when it is set"
             result.error_kind = ErrorKind.NOT_CONFIGURED
             return result
 
@@ -339,7 +369,11 @@ class VaultwardenSource(SecretSource):
 
             for item_id in item_ids:
                 completed = _run_bw(
-                    binary, ["get", "item", item_id], session, session_extra_env, deadline
+                    binary,
+                    ["get", "item", item_id],
+                    session,
+                    session_extra_env,
+                    deadline,
                 )
                 if completed is None or completed.returncode != 0:
                     result.warnings.append(
@@ -433,6 +467,19 @@ class VaultwardenSource(SecretSource):
         if not _same_server_url(observed_server.stdout, server_url):
             # Never send the API key to a server we did not configure.
             return ErrorKind.AUTH_FAILED
+
+        # Present the same Vaultwarden device on every bootstrap, so wiping the
+        # CLI state does not register a new device (and mail a notice) each time.
+        # If bw's state layout is unknown, bw keeps its own random id: no harm,
+        # but say so, or the only symptom would be new-device emails.
+        if not _pin_device_id(
+            runtime_dir, _device_id(cfg, server_url, credentials["client_id"])
+        ):
+            logger.warning(
+                "Vaultwarden: unknown bw state layout, so bw will log in as a new "
+                "device; run tests/test_bw_contract.py against this bw release"
+            )
+
         logged_in = _run_cli(
             binary,
             ["login", "--apikey"],
@@ -541,13 +588,13 @@ def _resolve_bootstrap_value(raw: str) -> Optional[str]:
     if not raw:
         return None
     if raw.startswith(_ENV_SCHEME_PREFIX):
-        name = raw[len(_ENV_SCHEME_PREFIX):].strip()
+        name = raw[len(_ENV_SCHEME_PREFIX) :].strip()
         if not is_valid_env_name(name):
             return None
         return get_source_environment().get(name, "").strip() or None
     if not raw.startswith(_FILE_SCHEME_PREFIX):
         return raw
-    path = Path(raw[len(_FILE_SCHEME_PREFIX):])
+    path = Path(raw[len(_FILE_SCHEME_PREFIX) :])
     if not path.is_absolute():
         return None
     try:
@@ -577,7 +624,7 @@ def _bootstrap_env_refs(cfg: dict) -> set[str]:
     for key in _BOOTSTRAP_KEYS:
         raw = str((cfg or {}).get(key) or "").strip()
         if raw.startswith(_ENV_SCHEME_PREFIX):
-            name = raw[len(_ENV_SCHEME_PREFIX):].strip()
+            name = raw[len(_ENV_SCHEME_PREFIX) :].strip()
             if is_valid_env_name(name):
                 refs.add(name)
     return refs

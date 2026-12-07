@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -76,11 +77,18 @@ def task(tmp_path: Path):
                 **overrides,
             }
 
-        def calls(self) -> list[list[str]]:
-            log = runtime / "bw.log"
-            if not log.exists():
+        def log(self) -> list[dict]:
+            path = runtime / "bw.log"
+            if not path.exists():
                 return []
-            return [json.loads(line)["args"] for line in log.read_text().splitlines()]
+            return [json.loads(line) for line in path.read_text().splitlines()]
+
+        def calls(self) -> list[list[str]]:
+            return [entry["args"] for entry in self.log()]
+
+        def login_devices(self) -> list[str]:
+            """The device id each ``bw login`` presented, in order."""
+            return [e["device"] for e in self.log() if e["args"][:1] == ["login"]]
 
         def logins(self) -> int:
             return sum(args[:1] == ["login"] for args in self.calls())
@@ -98,6 +106,13 @@ def fetch(cfg: dict, home: Path):
         return source.fetch(cfg, home)
     finally:
         source._clear_bootstrap()
+
+
+def expected_device() -> str:
+    """The device id derived from this suite's server and API client id. The
+    derivation itself is covered in test_config.py; here it pins the inputs,
+    so wiring the wrong value into bw (say, the client secret) would fail."""
+    return vw._device_id({}, SERVER, CREDENTIALS["client_id"])
 
 
 def test_recovers_after_a_failed_unlock_once_the_password_is_fixed(task, tmp_path):
@@ -147,6 +162,48 @@ def test_reauthenticates_from_scratch_when_the_shared_session_is_dead(task, tmp_
 
     assert result.secrets == {"OPENAI_API_KEY": "sk-vault"}
     assert task.logins() == 2
+    assert task.login_devices() == [expected_device()] * 2
+
+
+def test_a_retried_bootstrap_presents_the_same_device(task, tmp_path):
+    fetch(task.cfg(master_password="wrong"), tmp_path)  # logs in, then fails
+
+    fixed = fetch(task.cfg(), tmp_path)  # wipes bw state and logs in again
+
+    assert fixed.secrets == {"OPENAI_API_KEY": "sk-vault"}
+    assert task.login_devices() == [expected_device()] * 2
+
+
+def test_a_fresh_task_presents_the_same_device(task, tmp_path):
+    assert fetch(task.cfg(), tmp_path).secrets
+
+    # A rescheduled container starts with an empty /tmp: no session, no bw state.
+    (task.dir / "session").unlink()
+    shutil.rmtree(task.dir / ".bitwarden")
+
+    again = fetch(task.cfg(), tmp_path)
+
+    assert again.secrets == {"OPENAI_API_KEY": "sk-vault"}
+    assert task.login_devices() == [expected_device()] * 2
+
+
+def test_a_configured_device_id_is_presented_in_canonical_form(task, tmp_path):
+    configured = "{0B5E3F2A-6C1D-5E8F-9A7B-3C2D1E0F4A5B}"
+
+    result = fetch(task.cfg(device_id=configured), tmp_path)
+
+    assert result.secrets == {"OPENAI_API_KEY": "sk-vault"}
+    assert task.login_devices() == ["0b5e3f2a-6c1d-5e8f-9a7b-3c2d1e0f4a5b"]
+
+
+def test_an_unknown_bw_state_layout_keeps_bw_own_device_id(task, tmp_path):
+    task.spec(app_id_key="appIdSomewhereElse")  # a future bw renamed the key
+
+    result = fetch(task.cfg(), tmp_path)
+
+    assert result.secrets == {"OPENAI_API_KEY": "sk-vault"}  # still works
+    # bw's own random id; the key we seeded is an orphan bw never reads.
+    assert task.login_devices() != [expected_device()]
 
 
 def test_unexpanded_placeholder_is_rejected_before_running_bw(task, tmp_path):
@@ -190,6 +247,14 @@ def test_unexpanded_server_url_placeholder_is_named_in_the_error(task, tmp_path)
     assert task.calls() == []
 
 
+def test_an_invalid_device_id_is_rejected_before_running_bw(task, tmp_path):
+    result = fetch(task.cfg(device_id="not-a-uuid"), tmp_path)
+
+    assert result.error_kind == ErrorKind.NOT_CONFIGURED
+    assert "device_id" in (result.error or "")
+    assert task.calls() == []  # the error is reported before any bw call
+
+
 @pytest.mark.parametrize(
     "message",
     [
@@ -216,7 +281,9 @@ def test_custom_session_env_still_reaches_bw_as_bw_session(task, tmp_path):
 
 
 def test_an_unreachable_server_is_a_retried_network_error(task, tmp_path):
-    task.spec(login_error="request to https://vaultwarden.example.test failed, reason: connect ECONNREFUSED 10.0.0.1:4013")
+    task.spec(
+        login_error="request to https://vaultwarden.example.test failed, reason: connect ECONNREFUSED 10.0.0.1:4013"
+    )
 
     result = fetch(task.cfg(), tmp_path)
 
@@ -239,3 +306,20 @@ def test_private_ca_bundle_is_forwarded_to_bw(task, tmp_path):
 
     log = (task.dir / "bw.log").read_text().splitlines()
     assert log and all(json.loads(line)["ca"] for line in log)
+
+
+def test_an_unpinnable_state_is_logged_as_a_warning(task, tmp_path, caplog):
+    with patch.object(vw, "_pin_device_id", return_value=False):
+        result = fetch(task.cfg(), tmp_path)
+
+    assert result.secrets == {"OPENAI_API_KEY": "sk-vault"}  # still works
+    assert "unknown bw state layout" in caplog.text
+
+
+def test_a_bw_that_mints_its_app_id_lazily_presents_the_derived_device(task, tmp_path):
+    task.spec(lazy_app_id=True)  # bw < 2026.10: no app id after `config server`
+
+    result = fetch(task.cfg(), tmp_path)
+
+    assert result.secrets == {"OPENAI_API_KEY": "sk-vault"}
+    assert task.login_devices() == [expected_device()]
