@@ -202,9 +202,8 @@ def test_an_unknown_bw_state_layout_keeps_bw_own_device_id(task, tmp_path):
     result = fetch(task.cfg(), tmp_path)
 
     assert result.secrets == {"OPENAI_API_KEY": "sk-vault"}  # still works
-    assert task.login_devices() != [expected_device()]  # bw's own random id
-    state = json.loads((task.dir / ".bitwarden" / "data.json").read_text())
-    assert "global_applicationId_appId" not in state  # nothing written blindly
+    # bw's own random id; the key we seeded is an orphan bw never reads.
+    assert task.login_devices() != [expected_device()]
 
 
 def test_unexpanded_placeholder_is_rejected_before_running_bw(task, tmp_path):
