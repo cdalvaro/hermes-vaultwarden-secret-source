@@ -252,7 +252,7 @@ def test_an_invalid_device_id_is_rejected_before_running_bw(task, tmp_path):
 
     assert result.error_kind == ErrorKind.NOT_CONFIGURED
     assert "device_id" in (result.error or "")
-    assert task.calls() == []  # Checks that the error raises before any call to bw
+    assert task.calls() == []  # the error is reported before any bw call
 
 
 @pytest.mark.parametrize(
@@ -306,3 +306,12 @@ def test_private_ca_bundle_is_forwarded_to_bw(task, tmp_path):
 
     log = (task.dir / "bw.log").read_text().splitlines()
     assert log and all(json.loads(line)["ca"] for line in log)
+
+
+def test_a_bw_that_mints_its_app_id_lazily_presents_the_derived_device(task, tmp_path):
+    task.spec(lazy_app_id=True)  # bw < 2026.10: no app id after `config server`
+
+    result = fetch(task.cfg(), tmp_path)
+
+    assert result.secrets == {"OPENAI_API_KEY": "sk-vault"}
+    assert task.login_devices() == [expected_device()]

@@ -34,15 +34,19 @@ spec = json.loads((home / "fake.json").read_text())
 state_path = Path(os.environ["BITWARDENCLI_APPDATA_DIR"]) / "data.json"
 state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 state = json.loads(state_path.read_text()) if state_path.exists() else {}
+
 # bw's AppIdService: mint a random id on first use and keep it in data.json.
 app_id_key = spec.get("app_id_key", "global_applicationId_appId")
-state.setdefault(app_id_key, str(uuid.uuid4()))
 args = sys.argv[1:]
+# bw < 2026.10 (``lazy_app_id``) does not mint it on ``config server``.
+if not (spec.get("lazy_app_id") and args[:2] == ["config", "server"]):
+    state.setdefault(app_id_key, str(uuid.uuid4()))
+
 with (home / "bw.log").open("a") as log:
     entry = {
         "args": args,
         "ca": "NODE_EXTRA_CA_CERTS" in os.environ,
-        "device": state[app_id_key],
+        "device": state.get(app_id_key),
     }
     log.write(json.dumps(entry) + "\n")
 
@@ -65,6 +69,7 @@ if args[:2] == ["config", "server"]:
     if state.get("account"):
         done(stderr="Logout required before server config update.\n", code=1)
     state["server"] = args[2]
+    state["global_environment_environment"] = {"region": "Self-hosted"}
     done("Saved setting `config`.\n")
 if args[:2] == ["login", "--apikey"]:
     if spec.get("login_error"):

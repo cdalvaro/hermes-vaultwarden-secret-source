@@ -64,3 +64,13 @@ def test_leaves_corrupt_bw_state_untouched(tmp_path):
 def test_does_nothing_when_bw_has_no_state_yet(tmp_path):
     assert not _runtime.pin_device_id(tmp_path, DEVICE_ID)
     assert not _runtime.bw_state_dir(tmp_path).exists()
+
+
+def test_seeds_the_app_id_when_bw_has_not_minted_it_yet(tmp_path):
+    path = bw_state(
+        tmp_path,
+        json.dumps({"stateVersion": 79, "global_environment_environment": {}}),
+    )
+
+    assert _runtime.pin_device_id(tmp_path, DEVICE_ID)
+    assert json.loads(path.read_text())["global_applicationId_appId"] == DEVICE_ID
