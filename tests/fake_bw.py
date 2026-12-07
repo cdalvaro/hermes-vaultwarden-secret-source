@@ -9,11 +9,16 @@ against @bitwarden/cli 2026.x):
 * every ``unlock`` mints a new session key, so older BW_SESSION values stop
   working;
 * ``sync`` / ``get`` with a stale BW_SESSION report "Vault is locked.";
-* ``get item`` treats a non-GUID argument as a text search.
+* ``get item`` treats a non-GUID argument as a text search;
+* the first run mints a random app id in data.json
+  (``global_applicationId_appId``), which ``login`` presents to the server as
+  the device identifier.
 
 Behaviour comes from $HOME/fake.json (``credentials``, ``item_id``,
-``fields``, optional ``login_error``); every call is appended to
-$HOME/bw.log because run_secret_cli forwards no arbitrary variables.
+``fields``, optional ``login_error`` and ``app_id_key``, which simulates a bw
+that scores its app id under another key); every call is appended to
+$HOME/bw.log, with the device id it would present, because run_secret_cli
+forwards no arbitrary variables.
 """
 
 import json
@@ -21,6 +26,7 @@ import os
 import re
 import secrets
 import sys
+import uuid
 from pathlib import Path
 
 home = Path(os.environ["HOME"])
@@ -28,9 +34,17 @@ spec = json.loads((home / "fake.json").read_text())
 state_path = Path(os.environ["BITWARDENCLI_APPDATA_DIR"]) / "data.json"
 state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 state = json.loads(state_path.read_text()) if state_path.exists() else {}
+# bw's AppIdService: mint a random id on first use and keep it in data.json.
+app_id_key = spec.get("app_id_key", "global_applicationId_appId")
+state.setdefault(app_id_key, str(uuid.uuid4()))
 args = sys.argv[1:]
 with (home / "bw.log").open("a") as log:
-    log.write(json.dumps({"args": args, "ca": "NODE_EXTRA_CA_CERTS" in os.environ}) + "\n")
+    entry = {
+        "args": args,
+        "ca": "NODE_EXTRA_CA_CERTS" in os.environ,
+        "device": state[app_id_key],
+    }
+    log.write(json.dumps(entry) + "\n")
 
 
 def done(stdout="", code=0, stderr=""):
@@ -40,7 +54,9 @@ def done(stdout="", code=0, stderr=""):
     sys.exit(code)
 
 
-unlocked = bool(state.get("session")) and os.environ.get("BW_SESSION") == state["session"]
+unlocked = (
+    bool(state.get("session")) and os.environ.get("BW_SESSION") == state["session"]
+)
 good = spec["credentials"]
 
 if args[:2] == ["config", "server"]:
