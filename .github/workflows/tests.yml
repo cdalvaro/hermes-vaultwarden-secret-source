@@ -13,6 +13,11 @@ env:
   # Pin the Hermes secret-source contract we test against; bump deliberately.
   HERMES_AGENT_REF: v0.22.7
 
+  # Oldest Bitwarden CLI the device-id contract is checked against: the one in
+  # production. Raise it deliberately, like HERMES_AGENT_REF, and keep the
+  # README's "tested with" line in sync.
+  BW_OLDEST_SUPPORTED: "2026.6.0"
+
 jobs:
   test:
     name: test (py${{ matrix.python-version }}, hermes ${{ matrix.hermes }})
@@ -86,3 +91,13 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/.hermes-agent
           PYTHONDONTWRITEBYTECODE: "1"
         run: uv run --locked pytest tests/
+
+      - name: Check the bw contract against the oldest supported bw
+        if: matrix.bw-contract
+        env:
+          PYTHONPATH: ${{ github.workspace }}/.hermes-agent
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          npm install --prefix "$RUNNER_TEMP/bw-oldest" "@bitwarden/cli@$BW_OLDEST_SUPPORTED"
+          BW_CONTRACT_BINARY="$RUNNER_TEMP/bw-oldest/node_modules/.bin/bw" \
+            uv run --locked pytest tests/test_bw_contract.py
