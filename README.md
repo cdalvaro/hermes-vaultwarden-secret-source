@@ -128,7 +128,7 @@ UUID; the plugin always passes the canonical lowercase, hyphenated form to
 | `device_id`         | Derived from `server_url` and `client_id` | Several deployments share one Vaultwarden account, or the device id must not be derivable. Must be a UUID; see [Device identity](#device-identity). |
 
 The plugin never downloads `bw`. Install the official CLI before enabling the
-source.
+source; the plugin is tested with `@bitwarden/cli` 2026.6.0 and later.
 
 `bw` is a Node program: to trust a private CA (step-ca, mkcert, an internal
 CA) set `NODE_EXTRA_CA_CERTS` in the Hermes environment, since `bw` ignores
@@ -143,7 +143,9 @@ apply.
 Vaultwarden records every `bw` login under a device id. An unknown id creates
 a new device and, with SMTP configured, sends a "new device logged in" email.
 `bw` keeps that id in its own state, which every bootstrap wipes, so the plugin
-writes a stable id into that state before logging in:
+writes a stable id into that state before logging in. `bw` 2026.10 and later
+create the id on `config server`; older releases create it on `login`, but use
+one that is already there, so the same approach works on both:
 
 - By default the id is derived from `server_url` and the API `client_id`, so
   every task and every re-bootstrap of a deployment is the same device.
@@ -164,7 +166,8 @@ writes a stable id into that state before logging in:
 
 This relies on how `bw` stores its state, which is not a documented interface.
 If a `bw` release changes it, the plugin falls back to `bw`'s own random id
-(one new device per bootstrap again) instead of failing, and the contract
+(one new device per bootstrap again) instead of failing. When it does not
+recognise the state at all, it also logs a warning. Either way, the contract
 check described in [Local validation](#local-validation) fails in CI.
 
 ## Vault setup and runtime behavior
@@ -242,17 +245,21 @@ PYTHONPATH="$PWD/../hermes-agent" \
 ```
 
 `tests/test_bw_contract.py` checks, against the real CLI, the undocumented `bw`
-behaviour that device id pinning relies on. It is skipped unless
-`BW_CONTRACT_BINARY` points at a `bw` executable; it keeps `bw`'s state in a
-temporary directory and needs no server:
+behaviour that device id pinning relies on: it logs in to a local HTTPS
+stand-in for Vaultwarden and checks the device id that `bw` presents. It is
+skipped unless `BW_CONTRACT_BINARY` points at a `bw` executable, and it needs
+`openssl` for the stand-in's certificate. `bw`'s state goes to a temporary
+directory, so it never touches a real `bw` login:
 
 ```bash
 BW_CONTRACT_BINARY="$(command -v bw)" PYTHONPATH="$PWD/../hermes-agent" \
   uv run --group dev pytest tests/test_bw_contract.py
 ```
 
-CI runs it in one matrix cell against the latest `@bitwarden/cli`, so a `bw`
-release that breaks it shows up within a week, through the weekly run.
+CI runs it in one matrix cell against two releases: the latest
+`@bitwarden/cli`, so a new release that breaks it shows up within a week
+through the weekly run, and the oldest supported one (`BW_OLDEST_SUPPORTED` in
+the workflow), so a change never stops working on the releases still in use.
 
 ## License
 
