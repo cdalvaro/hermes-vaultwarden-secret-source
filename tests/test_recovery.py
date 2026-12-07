@@ -308,6 +308,14 @@ def test_private_ca_bundle_is_forwarded_to_bw(task, tmp_path):
     assert log and all(json.loads(line)["ca"] for line in log)
 
 
+def test_an_unpinnable_state_is_logged_as_a_warning(task, tmp_path, caplog):
+    with patch.object(vw, "_pin_device_id", return_value=False):
+        result = fetch(task.cfg(), tmp_path)
+
+    assert result.secrets == {"OPENAI_API_KEY": "sk-vault"}  # still works
+    assert "unknown bw state layout" in caplog.text
+
+
 def test_a_bw_that_mints_its_app_id_lazily_presents_the_derived_device(task, tmp_path):
     task.spec(lazy_app_id=True)  # bw < 2026.10: no app id after `config server`
 

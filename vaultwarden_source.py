@@ -9,6 +9,7 @@ shared Hermes volume, and is discarded when the container is replaced or resched
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -117,6 +118,8 @@ except ImportError:
     from _runtime import (
         write_runtime_session as _write_runtime_session,
     )
+
+logger = logging.getLogger(__name__)
 
 _DEFAULT_TIMEOUT_SECONDS = 90.0
 # A few spaced attempts ride out a Vaultwarden restart; all of them share the
@@ -467,10 +470,15 @@ class VaultwardenSource(SecretSource):
 
         # Present the same Vaultwarden device on every bootstrap, so wiping the
         # CLI state does not register a new device (and mail a notice) each time.
-        # If bw's state layout is unknown, bw keeps its own random id: no harm.
-        _pin_device_id(
+        # If bw's state layout is unknown, bw keeps its own random id: no harm,
+        # but say so, or the only symptom would be new-device emails.
+        if not _pin_device_id(
             runtime_dir, _device_id(cfg, server_url, credentials["client_id"])
-        )
+        ):
+            logger.warning(
+                "Vaultwarden: unknown bw state layout, so bw will log in as a new "
+                "device; run tests/test_bw_contract.py against this bw release"
+            )
 
         logged_in = _run_cli(
             binary,
