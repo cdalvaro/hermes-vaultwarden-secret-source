@@ -112,7 +112,14 @@ def pin_device_id(runtime_dir: Path, device_id: str) -> bool:
         state = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    if not isinstance(state, dict) or not isinstance(state.get(_BW_APP_ID_KEY), str):
+    # bw >= 2026.10 mints its app id on `config server`; older releases mint it
+    # lazily on the first command that needs it (`login` included) and use an
+    # id that is already there. Seed it then too, but only in the layout we know:
+    # every `bw config server` writes global_environment_environment.
+    if not isinstance(state, dict) or not (
+        isinstance(state.get(_BW_APP_ID_KEY), str)
+        or "global_environment_environment" in state
+    ):
         return False
     state[_BW_APP_ID_KEY] = device_id
     return _write_private_file(path, json.dumps(state))
