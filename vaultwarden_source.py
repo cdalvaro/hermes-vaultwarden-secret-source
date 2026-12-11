@@ -2,12 +2,13 @@
 
 The source uses a container-local runtime directory to share one Bitwarden CLI
 login among Hermes processes in the same task. The directory is created below
-the system temporary directory with restrictive permissions, never in the
+/dev/shm or the system temporary directory with restrictive permissions, never in the
 shared Hermes volume, and is discarded when the container is replaced or rescheduled.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -143,7 +144,8 @@ _PERMANENT_ERRORS = frozenset(
         ErrorKind.AUTH_FAILED,
     }
 )
-_DEFAULT_RUNTIME_DIR = Path(tempfile.gettempdir()) / "hermes-vaultwarden"
+# Memory-backed and private to each container; preferred over the temp dir.
+_SHM_DIR = Path("/dev/shm")
 _BOOTSTRAP_ENV_NAMES = frozenset({"BW_CLIENTID", "BW_CLIENTSECRET", "BW_PASSWORD"})
 _HIDDEN_FIELD_TYPE = 1  # bw's `fields[].type`: 0 text, 1 hidden, 2 boolean, 3 linked
 _FILE_SCHEME_PREFIX = "file://"
@@ -257,8 +259,8 @@ class VaultwardenSource(SecretSource):
                 "default": "",
             },
             "runtime_dir": {
-                "description": "Absolute ephemeral directory shared by processes in one container task",
-                "default": str(_DEFAULT_RUNTIME_DIR),
+                "description": "Absolute ephemeral directory shared by processes in one container task; empty picks one outside HERMES_HOME",
+                "default": "",
             },
             "override_existing": {
                 "description": "Vault values overwrite .env/shell values, never the session token",
@@ -327,7 +329,7 @@ class VaultwardenSource(SecretSource):
             result.error_kind = ErrorKind.BINARY_MISSING
             return result
 
-        runtime_dir = _runtime_dir(cfg)
+        runtime_dir = _runtime_dir(cfg, home_path)
         if runtime_dir is None or not _prepare_runtime_dir(runtime_dir):
             result.error = (
                 "secrets.vaultwarden.runtime_dir must be a writable absolute directory"
@@ -547,10 +549,32 @@ class VaultwardenSource(SecretSource):
         self._bootstrap_env = {}
 
 
-def _runtime_dir(cfg: dict) -> Optional[Path]:
-    value = str((cfg or {}).get("runtime_dir") or _DEFAULT_RUNTIME_DIR).strip()
+def _runtime_dir(cfg: dict, home_path: Path) -> Optional[Path]:
+    value = str((cfg or {}).get("runtime_dir") or "").strip()
+    if not value:
+        return _default_runtime_dir(home_path)
     path = Path(value)
     return path if path.is_absolute() else None
+
+
+def _default_runtime_dir(home_path: Path) -> Optional[Path]:
+    """A task-local directory outside the Hermes home, one per home.
+
+    The temp dir alone is not enough: unless the user set TMPDIR, Hermes
+    points it at ``$HERMES_HOME/cache/scratch``, on the persistent volume.
+    The name carries the home, so two profiles in one container never share
+    a bw login.
+    """
+    home = home_path.resolve()
+    name = "hermes-vaultwarden-" + hashlib.sha256(str(home).encode()).hexdigest()[:12]
+    for base in (_SHM_DIR, Path(tempfile.gettempdir()), Path("/tmp")):
+        if (
+            base.is_dir()
+            and os.access(base, os.W_OK | os.X_OK)
+            and not base.resolve().is_relative_to(home)
+        ):
+            return base / name
+    return None
 
 
 def _runtime_env_for(runtime_dir: Path) -> dict[str, str]:

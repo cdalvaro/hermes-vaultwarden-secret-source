@@ -741,3 +741,34 @@ class TestVaultwardenSource:
         assert context.source is not None
         assert type(context.source).__name__ == "VaultwardenSource"
         assert context.source.name == "vaultwarden"
+
+
+def test_default_runtime_dir_stays_out_of_the_hermes_home(tmp_path: Path) -> None:
+    """Hermes points TMPDIR at $HERMES_HOME/cache/scratch, a persistent volume:
+    with no /dev/shm, the default must skip it rather than follow it."""
+    home = tmp_path / "home"
+    scratch = home / "cache" / "scratch"
+    scratch.mkdir(parents=True)
+    with (
+        patch.object(vw, "_SHM_DIR", tmp_path / "no-shm"),
+        patch.object(vw.tempfile, "tempdir", str(scratch)),
+    ):
+        runtime_dir = vw._runtime_dir({}, home)
+
+    assert runtime_dir is not None
+    assert runtime_dir.parent == Path("/tmp")
+    assert runtime_dir.name.startswith("hermes-vaultwarden-")
+
+
+def test_default_runtime_dir_prefers_shm_with_one_dir_per_home(tmp_path: Path) -> None:
+    shm = tmp_path / "shm"
+    shm.mkdir()
+    with patch.object(vw, "_SHM_DIR", shm):
+        first = vw._runtime_dir({}, tmp_path / "home-a")
+        again = vw._runtime_dir({}, tmp_path / "home-a")
+        second = vw._runtime_dir({"runtime_dir": ""}, tmp_path / "home-b")
+
+    assert first is not None and second is not None
+    assert first.parent == shm == second.parent
+    assert first == again
+    assert first != second  # two profiles never share a bw login
