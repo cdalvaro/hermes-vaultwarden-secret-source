@@ -48,8 +48,12 @@ def prepare_runtime_dir(runtime_dir: Path) -> bool:
         runtime_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Re-check post-creation: mkdir(exist_ok=True) silently accepts a path
         # that already resolves to a directory, even if the last component is
-        # a symlink planted between the check above and this call.
-        if runtime_dir.is_symlink() or not stat.S_ISDIR(runtime_dir.stat().st_mode):
+        # a symlink planted between the check above and this call, or a
+        # directory someone else created first in a shared sticky dir like
+        # /tmp (root's chmod below would succeed, but they would keep control
+        # of it). lstat() never follows a symlink, so one is never S_ISDIR.
+        metadata = runtime_dir.lstat()
+        if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.geteuid():
             return False
         os.chmod(runtime_dir, 0o700)
     except OSError:

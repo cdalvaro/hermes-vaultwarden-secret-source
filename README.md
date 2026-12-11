@@ -16,12 +16,11 @@ It does not use the `bws` CLI for Bitwarden Secrets Manager.
   in order. This observes credential rotations without copying values into
   `.env`.
 - Bootstrap state and the generated Bitwarden session remain in a mode-`0700`,
-  task-local directory: by default under `/dev/shm` (memory-backed, private to
-  the container), else the system temporary directory, but never inside the
-  Hermes home, where Hermes points `$TMPDIR` unless you set it. Each Hermes
-  home (profile) gets its own directory. The session file is mode `0600`.
-  Neither is written to the persistent Hermes volume, configuration,
-  repository, or logs.
+  task-local directory owned by the Hermes user: by default under the system
+  temporary directory, or `/tmp` when Hermes points `$TMPDIR` at its own
+  scratch dir on the persistent volume. Each Hermes home (profile) gets its
+  own directory. The session file is mode `0600`. Neither is written to the
+  persistent Hermes volume, configuration, repository, or logs.
 - A file lock serializes concurrent Hermes processes in the same task. One
   process bootstraps or replaces an expired session; the others wait for it
   and adopt the new one.
@@ -124,11 +123,15 @@ UUID; the plugin always passes the canonical lowercase, hyphenated form to
 | Parameter           | Default                                   | Use it when                                                                                                                                         |
 | ------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `binary`            | `$HERMES_HOME/bin/bw`, then `PATH`        | The trusted `bw` executable is elsewhere. The configured path must be absolute and executable.                                                      |
-| `runtime_dir`       | `/dev/shm/hermes-vaultwarden-<home hash>` | The task needs a different absolute, writable, task-local ephemeral directory. Do not use a persistent or shared volume, nor the Hermes home.       |
+| `runtime_dir`       | `$TMPDIR/hermes-vaultwarden-<home hash>`  | The task needs a different absolute, writable, task-local ephemeral directory owned by the Hermes user. Do not use a persistent or shared volume.   |
 | `timeout_seconds`   | `90`                                      | The full fetch needs a different positive timeout.                                                                                                  |
 | `override_existing` | `true`                                    | Existing non-protected environment values should win; set it to `false`.                                                                            |
 | `session_env`       | `BW_SESSION`                              | Legacy. An extra variable name protected from Vaultwarden; `bw` always receives the session as `BW_SESSION`.                                        |
 | `device_id`         | Derived from `server_url` and `client_id` | Several deployments share one Vaultwarden account, or the device id must not be derivable. Must be a UUID; see [Device identity](#device-identity). |
+
+The default `runtime_dir` follows the `$TMPDIR` you or the OS set (on macOS,
+`/var/folders/…`). When `$TMPDIR` is Hermes' own scratch dir, on the
+persistent volume, it falls back to `/tmp`.
 
 The plugin never downloads `bw`. Install the official CLI before enabling the
 source; the plugin is tested with `@bitwarden/cli` 2026.6.0 and later.

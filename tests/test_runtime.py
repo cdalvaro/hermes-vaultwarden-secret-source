@@ -4,6 +4,7 @@ temporary directories (nothing here is mocked)."""
 from __future__ import annotations
 
 import json
+import os
 import stat
 import sys
 from pathlib import Path
@@ -74,3 +75,14 @@ def test_seeds_the_app_id_when_bw_has_not_minted_it_yet(tmp_path):
 
     assert _runtime.pin_device_id(tmp_path, DEVICE_ID)
     assert json.loads(path.read_text())["global_applicationId_appId"] == DEVICE_ID
+
+
+def test_prepare_runtime_dir_refuses_a_directory_someone_else_owns(
+    tmp_path, monkeypatch
+):
+    """In a sticky shared dir anyone can create the path first; root's chmod
+    would succeed, but the other owner would keep control of the directory."""
+    planted = tmp_path / "planted"
+    planted.mkdir()
+    monkeypatch.setattr(_runtime.os, "geteuid", lambda: os.stat(planted).st_uid + 1)
+    assert _runtime.prepare_runtime_dir(planted) is False
