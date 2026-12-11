@@ -783,6 +783,41 @@ class TestVaultwardenSource:
         assert type(context.source).__name__ == "VaultwardenSource"
         assert context.source.name == "vaultwarden"
 
+    @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
+    @patch.object(vw, "run_secret_cli")
+    def test_deadline_expiring_mid_loop_names_timeout_for_every_item(
+        self, run_cli, _find_bw
+    ) -> None:
+        clock = [0.0]
+        responses = [
+            *self.bootstrap_responses("session"),
+            subprocess.CompletedProcess([], 0, "", ""),
+        ]
+
+        def bw(argv, **_kwargs):
+            if argv[1:3] == ["get", "item"]:
+                clock[0] = 31.0
+                raise RuntimeError("helper timed out")
+            return responses.pop(0)
+
+        run_cli.side_effect = bw
+        with patch.object(vw.time, "monotonic", side_effect=lambda: clock[0]):
+            result = self.source.fetch(
+                {
+                    **self.bootstrap_cfg(),
+                    "item_ids": [self.item_id, self.second_item_id],
+                    "timeout_seconds": 30,
+                },
+                self.home,
+            )
+
+        assert result.secrets == {}
+        assert result.warnings == [
+            f"Skipped Vaultwarden item {self.item_id}: bw could not read it (timeout)",
+            f"Skipped Vaultwarden item {self.second_item_id}: bw could not read it (timeout)",
+        ]
+        assert run_cli.call_count == 6
+
     @pytest.mark.parametrize(
         ("stderr", "reason"),
         [
