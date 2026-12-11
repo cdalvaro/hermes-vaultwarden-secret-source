@@ -404,25 +404,27 @@ class VaultwardenSource(SecretSource):
                 )
                 if completed is None or completed.returncode != 0:
                     result.warnings.append(
-                        "Skipped a Vaultwarden item that could not be read"
+                        f"Skipped Vaultwarden item {item_id}: bw could not read it"
                     )
                     continue
                 try:
                     item = json.loads(completed.stdout)
                 except (TypeError, json.JSONDecodeError):
                     result.warnings.append(
-                        "Skipped a Vaultwarden item with invalid JSON"
+                        f"Skipped Vaultwarden item {item_id}: invalid JSON"
                     )
                     continue
                 if not isinstance(item, dict):
                     result.warnings.append(
-                        "Skipped a Vaultwarden item with an unexpected response"
+                        f"Skipped Vaultwarden item {item_id}: unexpected response"
                     )
                     continue
 
                 fields = item.get("fields")
                 if not isinstance(fields, list):
-                    result.warnings.append("Vaultwarden item has no custom-fields list")
+                    result.warnings.append(
+                        f"Skipped Vaultwarden item {item_id}: no custom-fields list"
+                    )
                     continue
                 item_secrets: dict[str, str] = {}
                 item_warnings: list[str] = []
@@ -446,9 +448,11 @@ class VaultwardenSource(SecretSource):
                         )
                     else:
                         item_secrets[name] = value
-                if any(name in result.secrets for name in item_secrets):
+                conflicts = sorted(item_secrets.keys() & result.secrets.keys())
+                if conflicts:
                     result.warnings.append(
-                        "Skipped Vaultwarden item because it conflicts with an earlier item"
+                        f"Skipped Vaultwarden item {item_id}: "
+                        f"{', '.join(conflicts)} already loaded from an earlier item"
                     )
                     continue
                 result.warnings.extend(item_warnings)

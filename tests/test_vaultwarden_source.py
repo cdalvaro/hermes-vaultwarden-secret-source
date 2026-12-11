@@ -383,7 +383,8 @@ class TestVaultwardenSource:
 
         assert result.secrets == {"OPENAI_API_KEY": "first", "GITHUB_TOKEN": "third"}
         assert result.warnings == [
-            "Skipped Vaultwarden item because it conflicts with an earlier item"
+            f"Skipped Vaultwarden item {self.second_item_id}: "
+            "OPENAI_API_KEY already loaded from an earlier item"
         ]
 
     @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
