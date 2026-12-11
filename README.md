@@ -264,6 +264,9 @@ PYTHONPATH="$PWD/../hermes-agent" \
   uv run --group dev pytest tests/
 ```
 
+CI also checks the formatting with the `ruff` release pinned in the `dev` group;
+`uv run ruff format .` applies it.
+
 `tests/test_bw_contract.py` checks, against the real CLI, the undocumented `bw`
 behaviour that device id pinning relies on: it logs in to a local HTTPS
 stand-in for Vaultwarden and checks the device id that `bw` presents. It is

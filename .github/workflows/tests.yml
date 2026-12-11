@@ -19,6 +19,21 @@ env:
   BW_OLDEST_SUPPORTED: "2026.6.0"
 
 jobs:
+  format:
+    name: ruff format
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout plugin
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.0.1
+
+      # ruff is pinned in pyproject.toml and uv.lock: its style changes between
+      # releases, so bump it deliberately, together with any reformatting.
+      - name: Check formatting
+        run: uv run --locked ruff format --check .
+
   test:
     name: test (py${{ matrix.python-version }}, hermes ${{ matrix.hermes }})
     runs-on: ubuntu-latest
