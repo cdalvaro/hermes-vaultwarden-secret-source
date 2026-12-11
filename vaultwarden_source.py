@@ -144,6 +144,11 @@ _PERMANENT_ERRORS = frozenset(
         ErrorKind.AUTH_FAILED,
     }
 )
+# Causes that have nothing to do with the item being read: a skip warning names
+# them, or it reads like revoked access (bw's "Not found.", INTERNAL here).
+_GLOBAL_ERRORS = frozenset(
+    {ErrorKind.TIMEOUT, ErrorKind.NETWORK, ErrorKind.AUTH_EXPIRED}
+)
 _TMP_DIR = Path("/tmp")
 # Set by Hermes when it exports its own scratch dir (on the persistent volume)
 # as TMPDIR; tests/test_conformance.py pins the name against Hermes.
@@ -415,8 +420,12 @@ class VaultwardenSource(SecretSource):
                     server_url=server_url,
                 )
                 if completed is None or completed.returncode != 0:
+                    reason = "bw could not read it"
+                    kind = _error_kind(completed, deadline)
+                    if kind in _GLOBAL_ERRORS:
+                        reason += f" ({kind.value})"
                     result.warnings.append(
-                        f"Skipped Vaultwarden item {item_id}: bw could not read it"
+                        f"Skipped Vaultwarden item {item_id}: {reason}"
                     )
                     continue
                 try:
@@ -452,11 +461,11 @@ class VaultwardenSource(SecretSource):
                         )
                     elif not isinstance(value, str) or not value:
                         item_warnings.append(
-                            f"Skipped empty Vaultwarden custom field {name}"
+                            f"Skipped custom field {name} of Vaultwarden item {item_id}: empty value"
                         )
                     elif name in item_secrets:
                         item_warnings.append(
-                            f"Skipped duplicate Vaultwarden custom field {name}"
+                            f"Skipped custom field {name} of Vaultwarden item {item_id}: duplicate name"
                         )
                     else:
                         item_secrets[name] = value
