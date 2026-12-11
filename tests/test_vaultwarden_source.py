@@ -783,6 +783,60 @@ class TestVaultwardenSource:
         assert type(context.source).__name__ == "VaultwardenSource"
         assert context.source.name == "vaultwarden"
 
+    @pytest.mark.parametrize(
+        ("stderr", "reason"),
+        [
+            ("connect ECONNREFUSED 10.0.0.1:443", "bw could not read it (network)"),
+            ("Operation timed out", "bw could not read it (timeout)"),
+            ("Vault is locked.", "bw could not read it (auth_expired)"),
+            ("Not found.", "bw could not read it"),  # revoked access: the item
+        ],
+    )
+    @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
+    @patch.object(vw, "run_secret_cli")
+    def test_skip_warning_names_a_global_cause(
+        self, run_cli, _find_bw, stderr: str, reason: str
+    ) -> None:
+        """A deadline, network or session failure is not about the item; say
+        so, or every remaining item reads like an access problem."""
+        run_cli.side_effect = [
+            *self.bootstrap_responses("session"),
+            subprocess.CompletedProcess([], 0, "", ""),
+            subprocess.CompletedProcess([], 1, "", stderr),
+            subprocess.CompletedProcess(
+                [],
+                0,
+                json.dumps({"fields": [{"name": "TOKEN", "value": "ok", "type": 1}]}),
+                "",
+            ),
+        ]
+        result = self.source.fetch(
+            {**self.bootstrap_cfg(), "item_ids": [self.item_id, self.second_item_id]},
+            self.home,
+        )
+        assert result.secrets == {"TOKEN": "ok"}
+        assert result.warnings == [f"Skipped Vaultwarden item {self.item_id}: {reason}"]
+
+    @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
+    @patch.object(vw, "run_secret_cli")
+    def test_field_warnings_name_the_item(self, run_cli, _find_bw) -> None:
+        fields = [
+            {"name": "EMPTY", "value": "", "type": 1},
+            {"name": "TOKEN", "value": "ok", "type": 1},
+            {"name": "TOKEN", "value": "again", "type": 1},
+        ]
+        run_cli.side_effect = [
+            *self.bootstrap_responses("session"),
+            subprocess.CompletedProcess([], 0, "", ""),
+            subprocess.CompletedProcess([], 0, json.dumps({"fields": fields}), ""),
+        ]
+        result = self.source.fetch(self.bootstrap_cfg(), self.home)
+        assert result.secrets == {"TOKEN": "ok"}
+        assert result.warnings == [
+            f"Skipped custom field EMPTY of Vaultwarden item {self.item_id}: empty value",
+            f"Skipped custom field TOKEN of Vaultwarden item {self.item_id}: duplicate name",
+        ]
+
 
 class TestDefaultRuntimeDir:
     def test_skips_the_hermes_scratch_dir(self, tmp_path: Path, monkeypatch) -> None:
