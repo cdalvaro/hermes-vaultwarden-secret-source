@@ -485,9 +485,11 @@ class VaultwardenSource(SecretSource):
     def _bootstrap_if_needed(
         self, binary: Path, cfg: dict, runtime_dir: Path, deadline: float
     ) -> tuple[str, dict[str, str]] | ErrorKind:
-        if self._bootstrap_session:
-            return self._bootstrap_session, self._bootstrap_env
         runtime_env = _runtime_env_for(runtime_dir)
+        # The cached session belongs to one runtime dir: reuse it only there, so
+        # an instance asked to serve another home never borrows the first login.
+        if self._bootstrap_session and self._bootstrap_env == runtime_env:
+            return self._bootstrap_session, runtime_env
         session = _read_runtime_session(runtime_dir)
         if session:
             self._bootstrap_session = session
