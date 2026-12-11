@@ -390,22 +390,38 @@ class TestVaultwardenSource:
     @pytest.mark.parametrize(
         ("response", "reason"),
         [
-            (subprocess.CompletedProcess([], 1, "", "Not found."), "bw could not read it"),
+            (
+                subprocess.CompletedProcess([], 1, "", "Not found."),
+                "bw could not read it",
+            ),
             (subprocess.CompletedProcess([], 0, "not json", ""), "invalid JSON"),
             (subprocess.CompletedProcess([], 0, "[]", ""), "unexpected response"),
-            (subprocess.CompletedProcess([], 0, '{"name": "x"}', ""), "no custom-fields list"),
+            (
+                subprocess.CompletedProcess([], 0, '{"name": "x"}', ""),
+                "no custom-fields list",
+            ),
         ],
     )
     @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
     @patch.object(vw, "run_secret_cli")
-    def test_skip_warnings_name_the_item(self, run_cli, _find_bw, response, reason) -> None:
+    def test_skip_warnings_name_the_item(
+        self, run_cli, _find_bw, response, reason
+    ) -> None:
         run_cli.side_effect = [
             *self.bootstrap_responses("session"),
             subprocess.CompletedProcess([], 0, "", ""),
             response,
-            subprocess.CompletedProcess([], 0, json.dumps({"fields": [{"name": "TOKEN", "value": "ok", "type": 1}]}), ""),
+            subprocess.CompletedProcess(
+                [],
+                0,
+                json.dumps({"fields": [{"name": "TOKEN", "value": "ok", "type": 1}]}),
+                "",
+            ),
         ]
-        result = self.source.fetch({**self.bootstrap_cfg(), "item_ids": [self.item_id, self.second_item_id]}, self.home)
+        result = self.source.fetch(
+            {**self.bootstrap_cfg(), "item_ids": [self.item_id, self.second_item_id]},
+            self.home,
+        )
         assert result.secrets == {"TOKEN": "ok"}
         assert result.warnings == [f"Skipped Vaultwarden item {self.item_id}: {reason}"]
 
@@ -413,19 +429,48 @@ class TestVaultwardenSource:
     @patch.object(vw, "run_secret_cli")
     def test_collision_warning_lists_names_sorted(self, run_cli, _find_bw) -> None:
         def item(*names):
-            return subprocess.CompletedProcess([], 0, json.dumps({"fields": [{"name": n, "value": "v", "type": 1} for n in names]}), "")
-        run_cli.side_effect = [*self.bootstrap_responses("session"), subprocess.CompletedProcess([], 0, "", ""), item("B_KEY", "A_KEY"), item("C_KEY", "B_KEY", "A_KEY")]
-        result = self.source.fetch({**self.bootstrap_cfg(), "item_ids": [self.item_id, self.second_item_id]}, self.home)
+            return subprocess.CompletedProcess(
+                [],
+                0,
+                json.dumps(
+                    {"fields": [{"name": n, "value": "v", "type": 1} for n in names]}
+                ),
+                "",
+            )
+
+        run_cli.side_effect = [
+            *self.bootstrap_responses("session"),
+            subprocess.CompletedProcess([], 0, "", ""),
+            item("B_KEY", "A_KEY"),
+            item("C_KEY", "B_KEY", "A_KEY"),
+        ]
+        result = self.source.fetch(
+            {**self.bootstrap_cfg(), "item_ids": [self.item_id, self.second_item_id]},
+            self.home,
+        )
         assert result.secrets == {"A_KEY": "v", "B_KEY": "v"}
-        assert result.warnings == [f"Skipped Vaultwarden item {self.second_item_id}: A_KEY, B_KEY already loaded from an earlier item"]
+        assert result.warnings == [
+            f"Skipped Vaultwarden item {self.second_item_id}: A_KEY, B_KEY already loaded from an earlier item"
+        ]
 
     @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
     @patch.object(vw, "run_secret_cli")
-    def test_invalid_field_warning_names_item_not_untrusted_field(self, run_cli, _find_bw) -> None:
-        fields = [{"name": "invalid\nname", "value": "secret", "type": 1}, {"name": "TOKEN", "value": "ok", "type": 1}]
-        run_cli.side_effect = [*self.bootstrap_responses("session"), subprocess.CompletedProcess([], 0, "", ""), subprocess.CompletedProcess([], 0, json.dumps({"fields": fields}), "")]
+    def test_invalid_field_warning_names_item_not_untrusted_field(
+        self, run_cli, _find_bw
+    ) -> None:
+        fields = [
+            {"name": "invalid\nname", "value": "secret", "type": 1},
+            {"name": "TOKEN", "value": "ok", "type": 1},
+        ]
+        run_cli.side_effect = [
+            *self.bootstrap_responses("session"),
+            subprocess.CompletedProcess([], 0, "", ""),
+            subprocess.CompletedProcess([], 0, json.dumps({"fields": fields}), ""),
+        ]
         result = self.source.fetch(self.bootstrap_cfg(), self.home)
-        assert result.warnings == [f"Skipped a custom field of Vaultwarden item {self.item_id}: invalid env-var name"]
+        assert result.warnings == [
+            f"Skipped a custom field of Vaultwarden item {self.item_id}: invalid env-var name"
+        ]
 
     @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
     def test_legacy_item_id_is_not_configured(self, _find_bw) -> None:
@@ -848,14 +893,19 @@ class TestDefaultRuntimeDir:
         )
         run_cli.assert_not_called()
 
-    @pytest.mark.parametrize("multiplexed", [False, True])
+    @pytest.mark.parametrize(
+        ("multiplexed", "marked"),
+        [(False, True), (True, True), (False, False)],
+        ids=["home", "multiplexed", "unmarked"],
+    )
     @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
     def test_fetch_removes_the_legacy_dir_from_the_hermes_volume(
-        self, _find_bw, multiplexed: bool, tmp_path: Path, monkeypatch
+        self, _find_bw, multiplexed: bool, marked: bool, tmp_path: Path, monkeypatch
     ) -> None:
         """<= 1.1.1 kept bw state in $TMPDIR/hermes-vaultwarden, i.e. the
         scratch dir: the profile's own, or under a multiplexed gateway the
-        launch home's one."""
+        launch home's one. "unmarked" finds it with no HERMES_SCRATCH_DIR to
+        point at it, through the home alone."""
         root = tmp_path / "hermes"
         home = root / "profiles" / "foo" if multiplexed else root
         scratch = root / "cache" / "scratch"
@@ -864,7 +914,10 @@ class TestDefaultRuntimeDir:
         (legacy / "session").write_text("old-session")
         user_tmp = tmp_path / "user-tmp"
         user_tmp.mkdir()
-        monkeypatch.setenv("HERMES_SCRATCH_DIR", str(scratch))
+        if marked:
+            monkeypatch.setenv("HERMES_SCRATCH_DIR", str(scratch))
+        else:
+            monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
         monkeypatch.setattr(vw.tempfile, "tempdir", str(user_tmp))
         cfg = {"enabled": True, "item_ids": [TestVaultwardenSource.item_id]}
 
