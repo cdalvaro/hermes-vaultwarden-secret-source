@@ -893,14 +893,19 @@ class TestDefaultRuntimeDir:
         )
         run_cli.assert_not_called()
 
-    @pytest.mark.parametrize("multiplexed", [False, True])
+    @pytest.mark.parametrize(
+        ("multiplexed", "marked"),
+        [(False, True), (True, True), (False, False)],
+        ids=["home", "multiplexed", "unmarked"],
+    )
     @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
     def test_fetch_removes_the_legacy_dir_from_the_hermes_volume(
-        self, _find_bw, multiplexed: bool, tmp_path: Path, monkeypatch
+        self, _find_bw, multiplexed: bool, marked: bool, tmp_path: Path, monkeypatch
     ) -> None:
         """<= 1.1.1 kept bw state in $TMPDIR/hermes-vaultwarden, i.e. the
         scratch dir: the profile's own, or under a multiplexed gateway the
-        launch home's one."""
+        launch home's one. "unmarked" finds it with no HERMES_SCRATCH_DIR to
+        point at it, through the home alone."""
         root = tmp_path / "hermes"
         home = root / "profiles" / "foo" if multiplexed else root
         scratch = root / "cache" / "scratch"
@@ -909,7 +914,10 @@ class TestDefaultRuntimeDir:
         (legacy / "session").write_text("old-session")
         user_tmp = tmp_path / "user-tmp"
         user_tmp.mkdir()
-        monkeypatch.setenv("HERMES_SCRATCH_DIR", str(scratch))
+        if marked:
+            monkeypatch.setenv("HERMES_SCRATCH_DIR", str(scratch))
+        else:
+            monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
         monkeypatch.setattr(vw.tempfile, "tempdir", str(user_tmp))
         cfg = {"enabled": True, "item_ids": [TestVaultwardenSource.item_id]}
 
