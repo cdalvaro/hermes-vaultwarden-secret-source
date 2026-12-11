@@ -290,6 +290,7 @@ class VaultwardenSource(SecretSource):
         Vaultwarden that is still restarting would otherwise leave the process
         without secrets until the next read."""
         cfg = cfg if isinstance(cfg, dict) else {}
+        _warn_about_a_persistent_runtime_dir(cfg, home_path)
         deadline = time.monotonic() + self.fetch_timeout_seconds(cfg)
         attempt = 1
         while True:
@@ -589,14 +590,21 @@ def _runtime_dir(cfg: dict, home_path: Path) -> Optional[Path]:
     if not value:
         return _default_runtime_dir(home_path)
     path = Path(value)
-    if not path.is_absolute():
-        return None
-    if _on_hermes_volume(path, home_path):
+    return path if path.is_absolute() else None
+
+
+def _warn_about_a_persistent_runtime_dir(cfg: dict, home_path: Path) -> None:
+    """Once per fetch: each retried attempt would otherwise repeat it."""
+    value = _configured_runtime_dir(cfg)
+    if (
+        value
+        and Path(value).is_absolute()
+        and _on_hermes_volume(Path(value), home_path)
+    ):
         logger.warning(
             "Vaultwarden: secrets.vaultwarden.runtime_dir is on the persistent "
             "Hermes volume; the bw session will outlive the task"
         )
-    return path
 
 
 def _usable_runtime_dir(cfg: dict, home_path: Path) -> Optional[Path]:

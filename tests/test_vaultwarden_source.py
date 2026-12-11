@@ -272,6 +272,30 @@ class TestVaultwardenSource:
         assert sleep.call_count == vw._MAX_ATTEMPTS - 1
         assert run_cli.call_count == 4 + vw._MAX_ATTEMPTS
 
+    @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
+    @patch.object(vw, "run_secret_cli")
+    @patch.object(vw.time, "sleep")
+    def test_warns_once_per_fetch_about_a_runtime_dir_on_the_volume(
+        self, sleep, run_cli, _find_bw, caplog, tmp_path: Path
+    ) -> None:
+        warning = "runtime_dir is on the persistent Hermes volume"
+        down = subprocess.CompletedProcess(
+            args=[], returncode=1, stdout="", stderr="connection refused"
+        )
+        run_cli.side_effect = [*self.bootstrap_responses("session"), *[down] * 3]
+        cfg = self.bootstrap_cfg()  # its runtime_dir is inside the home
+
+        self.source.fetch(cfg, self.home)
+
+        assert sleep.call_count == vw._MAX_ATTEMPTS - 1  # three attempts
+        assert caplog.text.count(warning) == 1
+
+        caplog.clear()
+        vw._warn_about_a_persistent_runtime_dir(
+            {**cfg, "runtime_dir": str(tmp_path)}, self.home
+        )
+        assert warning not in caplog.text
+
     @patch.object(vw.time, "sleep")
     def test_configuration_errors_are_not_retried(self, sleep) -> None:
         result = self.source.fetch({"enabled": True}, self.home)
