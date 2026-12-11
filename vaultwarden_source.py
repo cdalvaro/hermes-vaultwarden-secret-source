@@ -341,10 +341,13 @@ class VaultwardenSource(SecretSource):
             result.error_kind = ErrorKind.BINARY_MISSING
             return result
 
-        runtime_dir = _runtime_dir(cfg, home_path)
-        if runtime_dir is None or not _prepare_runtime_dir(runtime_dir):
+        runtime_dir = _usable_runtime_dir(cfg, home_path)
+        if runtime_dir is None:
             if _configured_runtime_dir(cfg):
-                result.error = "secrets.vaultwarden.runtime_dir must be a writable absolute directory"
+                result.error = (
+                    "secrets.vaultwarden.runtime_dir must be an absolute, writable "
+                    "directory owned by the user running Hermes"
+                )
             else:
                 result.error = (
                     "No usable ephemeral directory outside the Hermes home; "
@@ -594,6 +597,26 @@ def _runtime_dir(cfg: dict, home_path: Path) -> Optional[Path]:
             "Hermes volume; the bw session will outlive the task"
         )
     return path
+
+
+def _usable_runtime_dir(cfg: dict, home_path: Path) -> Optional[Path]:
+    """The runtime dir, created and owned by this user, or None.
+
+    The default name is predictable and sits in a shared directory, so
+    someone else can hold it first: another user running Hermes on the same
+    home (a root shell next to the gateway user), or anything planted there.
+    A directory this user does not own is never shared (see
+    prepare_runtime_dir), so it then takes one of its own, named after its
+    uid. The first user keeps the plain name. An explicit runtime_dir is used
+    as configured or not at all.
+    """
+    runtime_dir = _runtime_dir(cfg, home_path)
+    if runtime_dir is None or _prepare_runtime_dir(runtime_dir):
+        return runtime_dir
+    if _configured_runtime_dir(cfg):
+        return None
+    own = runtime_dir.with_name(f"{runtime_dir.name}-{os.geteuid()}")
+    return own if _prepare_runtime_dir(own) else None
 
 
 def _on_hermes_volume(path: Path, home_path: Path) -> bool:

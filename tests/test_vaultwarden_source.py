@@ -1052,6 +1052,94 @@ class TestDefaultRuntimeDir:
         )
         run_cli.assert_not_called()
 
+    @pytest.mark.parametrize("taken_by", ["another-user", "a-symlink", "a-file"])
+    @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
+    def test_fetch_takes_a_dir_of_its_own_when_the_default_one_is_taken(
+        self, _find_bw, taken_by: str, tmp_path: Path, monkeypatch
+    ) -> None:
+        """The default name is predictable in a shared directory. Whoever
+        holds it, this user neither shares that directory nor gives up."""
+        user_tmp = tmp_path / "user-tmp"
+        user_tmp.mkdir()
+        home = tmp_path / "hermes"
+        monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
+        monkeypatch.setattr(vw.tempfile, "tempdir", str(user_tmp))
+        taken = vw._default_runtime_dir(home)
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        if taken_by == "a-symlink":
+            taken.symlink_to(elsewhere)
+        elif taken_by == "a-file":
+            taken.write_text("")
+        else:
+            # Another owner needs root to set up: prepare_runtime_dir refusing
+            # one is tested for real in test_runtime.py; here it just does.
+            taken.mkdir()
+            prepare = vw._prepare_runtime_dir
+            monkeypatch.setattr(
+                vw, "_prepare_runtime_dir", lambda path: path != taken and prepare(path)
+            )
+
+        # No bootstrap credentials: the fetch stops once it holds the lock.
+        result = vw.VaultwardenSource().fetch(
+            {"enabled": True, "item_ids": [TestVaultwardenSource.item_id]}, home
+        )
+
+        own = user_tmp / f"{taken.name}-{os.geteuid()}"
+        assert result.error == "Vaultwarden bootstrap authentication is unavailable"
+        assert own.stat().st_mode & 0o777 == 0o700
+        assert (own / "bootstrap.lock").is_file()
+        assert not taken.is_dir() or not any(taken.iterdir())  # left untouched
+
+    @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
+    def test_fetch_gives_up_when_its_own_default_dir_is_taken_too(
+        self, _find_bw, tmp_path: Path, monkeypatch
+    ) -> None:
+        user_tmp = tmp_path / "user-tmp"
+        user_tmp.mkdir()
+        home = tmp_path / "hermes"
+        monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
+        monkeypatch.setattr(vw.tempfile, "tempdir", str(user_tmp))
+        taken = vw._default_runtime_dir(home)
+        for path in (taken, user_tmp / f"{taken.name}-{os.geteuid()}"):
+            path.write_text("")
+
+        result = vw.VaultwardenSource().fetch(
+            {"enabled": True, "item_ids": [TestVaultwardenSource.item_id]}, home
+        )
+
+        assert result.error_kind == ErrorKind.NOT_CONFIGURED
+        assert result.error == (
+            "No usable ephemeral directory outside the Hermes home; "
+            "set secrets.vaultwarden.runtime_dir"
+        )
+
+    @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
+    def test_fetch_never_swaps_an_explicit_runtime_dir(
+        self, _find_bw, tmp_path: Path
+    ) -> None:
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        explicit = tmp_path / "explicit"
+        explicit.symlink_to(elsewhere)
+
+        result = vw.VaultwardenSource().fetch(
+            {
+                "enabled": True,
+                "item_ids": [TestVaultwardenSource.item_id],
+                "runtime_dir": str(explicit),
+            },
+            tmp_path / "hermes",
+        )
+
+        assert result.error_kind == ErrorKind.NOT_CONFIGURED
+        assert result.error == (
+            "secrets.vaultwarden.runtime_dir must be an absolute, writable "
+            "directory owned by the user running Hermes"
+        )
+        assert sorted(tmp_path.iterdir()) == [elsewhere, explicit]
+        assert not any(elsewhere.iterdir())
+
     @pytest.mark.parametrize(
         ("multiplexed", "marked"),
         [(False, True), (True, True), (False, False)],

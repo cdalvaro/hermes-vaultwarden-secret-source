@@ -19,9 +19,9 @@ It does not use the `bws` CLI for Bitwarden Secrets Manager.
   task-local directory owned by the Hermes user: by default under the system
   temporary directory, or `/tmp` when `$TMPDIR` is on the persistent Hermes
   volume, as it is when Hermes points it at its own scratch dir. Each Hermes
-  home (profile) gets its own directory. The session file is mode `0600`.
-  Neither is written to the persistent Hermes volume, configuration,
-  repository, or logs.
+  home (profile) gets its own directory, never shared with another OS user.
+  The session file is mode `0600`. Neither is written to the persistent
+  Hermes volume, configuration, repository, or logs.
 - A file lock serializes concurrent Hermes processes in the same task. One
   process bootstraps or replaces an expired session; the others wait for it
   and adopt the new one.
@@ -135,6 +135,13 @@ The default `runtime_dir` follows the `$TMPDIR` you or the OS set (on macOS,
 back to `/tmp`. That covers Hermes' own scratch dir, which Hermes exports as
 `$TMPDIR` unless one is set, and any directory inside the Hermes home or, for
 a profile, inside the root home it lives under.
+
+The default name is predictable and may sit in a shared directory, so the
+plugin only ever uses a directory it owns. If something else already holds
+that name (another OS user who ran Hermes on the same home, for example), it
+uses its own `hermes-vaultwarden-<home hash>-<uid>` next to it. An explicit
+`runtime_dir` is never swapped for another one: when the Hermes user does not
+own it, the source reports a configuration error.
 
 The plugin never downloads `bw`. Install the official CLI before enabling the
 source; the plugin is tested with `@bitwarden/cli` 2026.6.0 and later.
