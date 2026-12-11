@@ -30,9 +30,10 @@ class TestVaultwardenConformance(SecretSourceConformance):
 
 def test_hermes_still_marks_its_scratch_tmpdir() -> None:
     """The plugin keeps its default runtime dir off the scratch dir named by
-    HERMES_SCRATCH_DIR, an undocumented Hermes internal: pin it here."""
-    hermes_constants = pytest.importorskip("hermes_constants")
-    marker = getattr(hermes_constants, "SCRATCH_DIR_MARKER_ENV", None)
-    if marker is None:
-        pytest.skip("this Hermes does not export a scratch TMPDIR")
+    HERMES_SCRATCH_DIR, an undocumented Hermes internal: pin it here. Every
+    supported Hermes exports it, so a renamed or missing marker must fail
+    here, not skip: a skip would leave CI green with the guard switched off."""
+    import hermes_constants
+
+    marker = hermes_constants.SCRATCH_DIR_MARKER_ENV
     assert marker == vw._HERMES_SCRATCH_ENV == "HERMES_SCRATCH_DIR"
