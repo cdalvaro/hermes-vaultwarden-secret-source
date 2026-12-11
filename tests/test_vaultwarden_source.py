@@ -976,6 +976,35 @@ class TestDefaultRuntimeDir:
             runtime_dir = vw._runtime_dir({}, home)
             assert runtime_dir is not None and runtime_dir.parent == fallback
 
+    def test_skips_a_user_tmpdir_on_the_volume_of_a_profile(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """A profile lives at <root home>/profiles/<name>: a TMPDIR the user
+        set elsewhere under the root home is on the same persistent volume."""
+        root = tmp_path / "hermes"
+        profile = root / "profiles" / "foo"
+        profile.mkdir(parents=True)
+        linked = tmp_path / "linked-profile"
+        linked.symlink_to(profile)
+        user_tmp = root / "tmp"
+        user_tmp.mkdir()
+        fallback = tmp_path / "tmp"
+        fallback.mkdir()
+        monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
+        monkeypatch.setattr(vw.tempfile, "tempdir", str(user_tmp))
+        monkeypatch.setattr(vw, "_TMP_DIR", fallback)
+        for home in (root, profile, linked):
+            runtime_dir = vw._runtime_dir({}, home)
+            assert runtime_dir is not None and runtime_dir.parent == fallback
+
+    def test_a_home_at_slash_profiles_does_not_make_everything_the_volume(
+        self, monkeypatch
+    ) -> None:
+        monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
+        home = Path("/profiles/foo")
+        assert not vw._on_hermes_volume(Path("/tmp"), home)
+        assert vw._on_hermes_volume(home / "tmp", home)
+
     def test_keeps_a_user_tmpdir_one_dir_per_home(
         self, tmp_path: Path, monkeypatch
     ) -> None:
@@ -1061,3 +1090,55 @@ class TestDefaultRuntimeDir:
         result = vw.VaultwardenSource().fetch(cfg, home)
         assert result.error_kind == ErrorKind.NOT_CONFIGURED
         assert not legacy.exists()
+
+    @pytest.mark.parametrize("profile", [False, True], ids=["root-home", "profile"])
+    @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
+    def test_fetch_removes_its_state_from_a_user_tmpdir_on_the_volume(
+        self, _find_bw, profile: bool, tmp_path: Path, monkeypatch
+    ) -> None:
+        """A TMPDIR the user set inside the volume held <= 1.1.1's state too
+        and, for a profile, still held 1.1.2's, under the per-home name."""
+        root = tmp_path / "hermes"
+        home = root / "profiles" / "foo" if profile else root
+        user_tmp = root / "tmp"
+        stale = [
+            user_tmp / "hermes-vaultwarden",
+            user_tmp / vw._default_runtime_dirname(home),
+        ]
+        for path in stale:
+            (path / ".bitwarden").mkdir(parents=True)
+            (path / "session").write_text("old-session")
+        fallback = tmp_path / "tmp"
+        fallback.mkdir()
+        monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
+        monkeypatch.setattr(vw.tempfile, "tempdir", str(user_tmp))
+        monkeypatch.setattr(vw, "_TMP_DIR", fallback)
+
+        # No bootstrap credentials: the fetch stops right after the cleanup.
+        result = vw.VaultwardenSource().fetch(
+            {"enabled": True, "item_ids": [TestVaultwardenSource.item_id]}, home
+        )
+
+        assert result.error_kind == ErrorKind.NOT_CONFIGURED
+        assert [path.exists() for path in stale] == [False, False]
+        assert user_tmp.is_dir()
+
+    @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
+    def test_fetch_leaves_a_tmpdir_off_the_volume_alone(
+        self, _find_bw, tmp_path: Path, monkeypatch
+    ) -> None:
+        """Only the persistent volume is cleaned: <= 1.1.1's directory in a
+        task-local TMPDIR is as ephemeral as the one that replaces it."""
+        user_tmp = tmp_path / "user-tmp"
+        legacy = user_tmp / "hermes-vaultwarden"
+        (legacy / ".bitwarden").mkdir(parents=True)
+        monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
+        monkeypatch.setattr(vw.tempfile, "tempdir", str(user_tmp))
+
+        result = vw.VaultwardenSource().fetch(
+            {"enabled": True, "item_ids": [TestVaultwardenSource.item_id]},
+            tmp_path / "hermes",
+        )
+
+        assert result.error_kind == ErrorKind.NOT_CONFIGURED
+        assert (legacy / ".bitwarden").is_dir()

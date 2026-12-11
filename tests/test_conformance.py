@@ -37,3 +37,14 @@ def test_hermes_still_marks_its_scratch_tmpdir() -> None:
 
     marker = hermes_constants.SCRATCH_DIR_MARKER_ENV
     assert marker == vw._HERMES_SCRATCH_ENV == "HERMES_SCRATCH_DIR"
+
+
+def test_hermes_still_keeps_profile_homes_under_the_root_home(tmp_path: Path) -> None:
+    """The plugin treats <root home>/profiles/<name> as part of the root
+    home's volume, which is Hermes' own layout rule: pin it here."""
+    import hermes_constants
+
+    root = tmp_path.resolve()
+    profile = root / vw._PROFILES_DIRNAME / "work"
+    assert hermes_constants.get_default_hermes_root(home=profile).resolve() == root
+    assert vw._on_hermes_volume(root / "tmp", profile)

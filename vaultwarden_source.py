@@ -155,6 +155,9 @@ _TMP_DIR = Path("/tmp")
 _HERMES_SCRATCH_ENV = "HERMES_SCRATCH_DIR"
 # Where <= 1.1.1 kept its state by default: $TMPDIR, i.e. Hermes' scratch dir.
 _LEGACY_RUNTIME_DIRNAME = "hermes-vaultwarden"
+# Hermes keeps a named profile's home at <root home>/profiles/<name>;
+# tests/test_conformance.py pins the layout against Hermes.
+_PROFILES_DIRNAME = "profiles"
 _BOOTSTRAP_ENV_NAMES = frozenset({"BW_CLIENTID", "BW_CLIENTSECRET", "BW_PASSWORD"})
 _HIDDEN_FIELD_TYPE = 1  # bw's `fields[].type`: 0 text, 1 hidden, 2 boolean, 3 linked
 _FILE_SCHEME_PREFIX = "file://"
@@ -350,7 +353,7 @@ class VaultwardenSource(SecretSource):
             result.error_kind = ErrorKind.NOT_CONFIGURED
             return result
         if not _configured_runtime_dir(cfg):
-            _remove_legacy_runtime_dirs(home_path)
+            _remove_stale_runtime_dirs(home_path)
 
         lock_fd = _acquire_runtime_lock(runtime_dir, deadline)
         if lock_fd is None:
@@ -594,13 +597,22 @@ def _runtime_dir(cfg: dict, home_path: Path) -> Optional[Path]:
 
 
 def _on_hermes_volume(path: Path, home_path: Path) -> bool:
-    """Inside the Hermes home, or inside the scratch dir Hermes exported as
-    TMPDIR: a multiplexed gateway keeps its launch home's one while it
-    refreshes other profiles' sources."""
-    avoid = [home_path.resolve()]
+    """Inside the Hermes home, inside the root home a profile lives under (the
+    same volume), or inside the scratch dir Hermes exported as TMPDIR: a
+    multiplexed gateway keeps its launch home's one while it refreshes other
+    profiles' sources."""
+    avoid = set()
+    # Hermes reads the layout off the path as given; a symlinked home may only
+    # show it once resolved.
+    for home in (home_path, home_path.resolve()):
+        avoid.add(home.resolve())
+        root = home.parent.parent
+        # Not for a home at /profiles/<name>: no volume is the whole filesystem.
+        if home.parent.name == _PROFILES_DIRNAME and root != root.parent:
+            avoid.add(root.resolve())
     scratch = os.environ.get(_HERMES_SCRATCH_ENV, "").strip()
     if scratch:
-        avoid.append(Path(scratch).resolve())
+        avoid.add(Path(scratch).resolve())
     resolved = path.resolve()
     return any(resolved.is_relative_to(volume) for volume in avoid)
 
@@ -613,32 +625,42 @@ def _default_runtime_dir(home_path: Path) -> Optional[Path]:
     fallback. The name carries the home, so two profiles in one container
     never share a bw login.
     """
-    name = (
-        "hermes-vaultwarden-"
-        + hashlib.sha256(str(home_path.resolve()).encode()).hexdigest()[:12]
-    )
     for base in (Path(tempfile.gettempdir()), _TMP_DIR):
         if (
             base.is_dir()
             and os.access(base, os.W_OK | os.X_OK)
             and not _on_hermes_volume(base, home_path)
         ):
-            return base / name
+            return base / _default_runtime_dirname(home_path)
     return None
 
 
-def _remove_legacy_runtime_dirs(home_path: Path) -> None:
-    """Best effort: drop the bw state and session that <= 1.1.1 left on the
-    persistent volume by default, in this home's scratch dir or, under a
-    multiplexed gateway, in the launch home's one."""
+def _default_runtime_dirname(home_path: Path) -> str:
+    digest = hashlib.sha256(str(home_path.resolve()).encode()).hexdigest()
+    return f"hermes-vaultwarden-{digest[:12]}"
+
+
+def _remove_stale_runtime_dirs(home_path: Path) -> None:
+    """Best effort: drop the bw state and session that earlier releases left
+    on the persistent volume by default.
+
+    <= 1.1.1 kept them in $TMPDIR: this home's scratch dir or, under a
+    multiplexed gateway, the launch home's one. A TMPDIR the user set inside
+    the volume held them too, and for a profile still did in 1.1.2, under the
+    per-home name: its root home did not count as the volume yet.
+    """
     scratch_dirs = {home_path / "cache" / "scratch"}
     scratch = os.environ.get(_HERMES_SCRATCH_ENV, "").strip()
     if scratch:
         scratch_dirs.add(Path(scratch))
-    for scratch_dir in scratch_dirs:
-        legacy = scratch_dir / _LEGACY_RUNTIME_DIRNAME
-        if legacy.is_dir() and not legacy.is_symlink():
-            shutil.rmtree(legacy, ignore_errors=True)
+    stale = {scratch_dir / _LEGACY_RUNTIME_DIRNAME for scratch_dir in scratch_dirs}
+    temp_dir = Path(tempfile.gettempdir())
+    if _on_hermes_volume(temp_dir, home_path):
+        stale.add(temp_dir / _LEGACY_RUNTIME_DIRNAME)
+        stale.add(temp_dir / _default_runtime_dirname(home_path))
+    for path in stale:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def _runtime_env_for(runtime_dir: Path) -> dict[str, str]:
