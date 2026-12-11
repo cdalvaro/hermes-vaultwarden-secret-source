@@ -788,6 +788,7 @@ class TestVaultwardenSource:
     def test_deadline_expiring_mid_loop_names_timeout_for_every_item(
         self, run_cli, _find_bw
     ) -> None:
+        """The in-flight item times out; subsequent items never run bw."""
         clock = [0.0]
         responses = [
             *self.bootstrap_responses("session"),
@@ -796,7 +797,7 @@ class TestVaultwardenSource:
 
         def bw(argv, **_kwargs):
             if argv[1:3] == ["get", "item"]:
-                clock[0] = 31.0
+                clock[0] = 31.0  # The 30-second deadline passes while bw runs.
                 raise RuntimeError("helper timed out")
             return responses.pop(0)
 
@@ -816,7 +817,7 @@ class TestVaultwardenSource:
             f"Skipped Vaultwarden item {self.item_id}: bw could not read it (timeout)",
             f"Skipped Vaultwarden item {self.second_item_id}: bw could not read it (timeout)",
         ]
-        assert run_cli.call_count == 6
+        assert run_cli.call_count == 6  # 4 bootstrap + sync + first item only
 
     @pytest.mark.parametrize(
         ("stderr", "reason"),
