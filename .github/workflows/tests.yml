@@ -9,6 +9,11 @@ on:
     # even when nothing changes here.
     - cron: "17 6 * * 1"
 
+# Nothing here writes to the repository: the jobs check out code and read the
+# latest release tag of a public repository.
+permissions:
+  contents: read
+
 env:
   # Pin the Hermes secret-source contract we test against; bump deliberately.
   HERMES_AGENT_REF: v0.22.7
