@@ -436,7 +436,7 @@ class VaultwardenSource(SecretSource):
                     name, value = field.get("name"), field.get("value")
                     if not isinstance(name, str) or not is_valid_env_name(name):
                         item_warnings.append(
-                            "Skipped a Vaultwarden custom field with an invalid env-var name"
+                            f"Skipped a custom field of Vaultwarden item {item_id}: invalid env-var name"
                         )
                     elif not isinstance(value, str) or not value:
                         item_warnings.append(
