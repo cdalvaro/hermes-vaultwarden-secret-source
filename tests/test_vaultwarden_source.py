@@ -757,6 +757,46 @@ class TestVaultwardenSource:
 
     @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
     @patch.object(vw, "run_secret_cli")
+    def test_one_instance_keeps_each_home_on_its_own_login(
+        self, run_cli, _find_bw
+    ) -> None:
+        """Hermes builds one instance per home today; the plugin must not
+        depend on it to keep two profiles on separate bw logins."""
+        read = [
+            subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=""),
+            subprocess.CompletedProcess(
+                args=[], returncode=0, stdout=json.dumps({"fields": []}), stderr=""
+            ),
+        ]
+        run_cli.side_effect = [
+            *self.bootstrap_responses("session-a"),
+            *read,
+            *self.bootstrap_responses("session-b"),
+            *read,
+        ]
+        cfg = {k: v for k, v in self.bootstrap_cfg().items() if k != "runtime_dir"}
+        with tempfile.TemporaryDirectory() as base:
+            other_home = Path(base) / "other-home"
+            other_home.mkdir()
+            with patch.object(vw.tempfile, "tempdir", base):
+                self.source.fetch(cfg, self.home)
+                self.source.fetch(cfg, other_home)
+                dirs = [vw._default_runtime_dir(h) for h in (self.home, other_home)]
+
+        used = [
+            (call.kwargs["extra_env"]["HOME"], call.kwargs["extra_env"]["BW_SESSION"])
+            for call in run_cli.call_args_list
+            if call.args[0][1] in ("sync", "get")
+        ]
+        assert used == [
+            (str(dirs[0]), "session-a"),
+            (str(dirs[0]), "session-a"),
+            (str(dirs[1]), "session-b"),
+            (str(dirs[1]), "session-b"),
+        ]
+
+    @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
+    @patch.object(vw, "run_secret_cli")
     def test_registry_protects_session_and_transport_fields(
         self, run_cli, _find_bw, request
     ) -> None:
