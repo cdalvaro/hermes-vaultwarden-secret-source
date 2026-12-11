@@ -272,6 +272,30 @@ class TestVaultwardenSource:
         assert sleep.call_count == vw._MAX_ATTEMPTS - 1
         assert run_cli.call_count == 4 + vw._MAX_ATTEMPTS
 
+    @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
+    @patch.object(vw, "run_secret_cli")
+    @patch.object(vw.time, "sleep")
+    def test_warns_once_per_fetch_about_a_runtime_dir_on_the_volume(
+        self, sleep, run_cli, _find_bw, caplog, tmp_path: Path
+    ) -> None:
+        warning = "runtime_dir is on the persistent Hermes volume"
+        down = subprocess.CompletedProcess(
+            args=[], returncode=1, stdout="", stderr="connection refused"
+        )
+        run_cli.side_effect = [*self.bootstrap_responses("session"), *[down] * 3]
+        cfg = self.bootstrap_cfg()  # its runtime_dir is inside the home
+
+        self.source.fetch(cfg, self.home)
+
+        assert sleep.call_count == vw._MAX_ATTEMPTS - 1  # three attempts
+        assert caplog.text.count(warning) == 1
+
+        caplog.clear()
+        vw._warn_about_a_persistent_runtime_dir(
+            {**cfg, "runtime_dir": str(tmp_path)}, self.home
+        )
+        assert warning not in caplog.text
+
     @patch.object(vw.time, "sleep")
     def test_configuration_errors_are_not_retried(self, sleep) -> None:
         result = self.source.fetch({"enabled": True}, self.home)
@@ -976,6 +1000,35 @@ class TestDefaultRuntimeDir:
             runtime_dir = vw._runtime_dir({}, home)
             assert runtime_dir is not None and runtime_dir.parent == fallback
 
+    def test_skips_a_user_tmpdir_on_the_volume_of_a_profile(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """A profile lives at <root home>/profiles/<name>: a TMPDIR the user
+        set elsewhere under the root home is on the same persistent volume."""
+        root = tmp_path / "hermes"
+        profile = root / "profiles" / "foo"
+        profile.mkdir(parents=True)
+        linked = tmp_path / "linked-profile"
+        linked.symlink_to(profile)
+        user_tmp = root / "tmp"
+        user_tmp.mkdir()
+        fallback = tmp_path / "tmp"
+        fallback.mkdir()
+        monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
+        monkeypatch.setattr(vw.tempfile, "tempdir", str(user_tmp))
+        monkeypatch.setattr(vw, "_TMP_DIR", fallback)
+        for home in (root, profile, linked):
+            runtime_dir = vw._runtime_dir({}, home)
+            assert runtime_dir is not None and runtime_dir.parent == fallback
+
+    def test_a_home_at_slash_profiles_does_not_make_everything_the_volume(
+        self, monkeypatch
+    ) -> None:
+        monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
+        home = Path("/profiles/foo")
+        assert not vw._on_hermes_volume(Path("/tmp"), home)
+        assert vw._on_hermes_volume(home / "tmp", home)
+
     def test_keeps_a_user_tmpdir_one_dir_per_home(
         self, tmp_path: Path, monkeypatch
     ) -> None:
@@ -1023,6 +1076,94 @@ class TestDefaultRuntimeDir:
         )
         run_cli.assert_not_called()
 
+    @pytest.mark.parametrize("taken_by", ["another-user", "a-symlink", "a-file"])
+    @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
+    def test_fetch_takes_a_dir_of_its_own_when_the_default_one_is_taken(
+        self, _find_bw, taken_by: str, tmp_path: Path, monkeypatch
+    ) -> None:
+        """The default name is predictable in a shared directory. Whoever
+        holds it, this user neither shares that directory nor gives up."""
+        user_tmp = tmp_path / "user-tmp"
+        user_tmp.mkdir()
+        home = tmp_path / "hermes"
+        monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
+        monkeypatch.setattr(vw.tempfile, "tempdir", str(user_tmp))
+        taken = vw._default_runtime_dir(home)
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        if taken_by == "a-symlink":
+            taken.symlink_to(elsewhere)
+        elif taken_by == "a-file":
+            taken.write_text("")
+        else:
+            # Another owner needs root to set up: prepare_runtime_dir refusing
+            # one is tested for real in test_runtime.py; here it just does.
+            taken.mkdir()
+            prepare = vw._prepare_runtime_dir
+            monkeypatch.setattr(
+                vw, "_prepare_runtime_dir", lambda path: path != taken and prepare(path)
+            )
+
+        # No bootstrap credentials: the fetch stops once it holds the lock.
+        result = vw.VaultwardenSource().fetch(
+            {"enabled": True, "item_ids": [TestVaultwardenSource.item_id]}, home
+        )
+
+        own = user_tmp / f"{taken.name}-{os.geteuid()}"
+        assert result.error == "Vaultwarden bootstrap authentication is unavailable"
+        assert own.stat().st_mode & 0o777 == 0o700
+        assert (own / "bootstrap.lock").is_file()
+        assert not taken.is_dir() or not any(taken.iterdir())  # left untouched
+
+    @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
+    def test_fetch_gives_up_when_its_own_default_dir_is_taken_too(
+        self, _find_bw, tmp_path: Path, monkeypatch
+    ) -> None:
+        user_tmp = tmp_path / "user-tmp"
+        user_tmp.mkdir()
+        home = tmp_path / "hermes"
+        monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
+        monkeypatch.setattr(vw.tempfile, "tempdir", str(user_tmp))
+        taken = vw._default_runtime_dir(home)
+        for path in (taken, user_tmp / f"{taken.name}-{os.geteuid()}"):
+            path.write_text("")
+
+        result = vw.VaultwardenSource().fetch(
+            {"enabled": True, "item_ids": [TestVaultwardenSource.item_id]}, home
+        )
+
+        assert result.error_kind == ErrorKind.NOT_CONFIGURED
+        assert result.error == (
+            "No usable ephemeral directory outside the Hermes home; "
+            "set secrets.vaultwarden.runtime_dir"
+        )
+
+    @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
+    def test_fetch_never_swaps_an_explicit_runtime_dir(
+        self, _find_bw, tmp_path: Path
+    ) -> None:
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        explicit = tmp_path / "explicit"
+        explicit.symlink_to(elsewhere)
+
+        result = vw.VaultwardenSource().fetch(
+            {
+                "enabled": True,
+                "item_ids": [TestVaultwardenSource.item_id],
+                "runtime_dir": str(explicit),
+            },
+            tmp_path / "hermes",
+        )
+
+        assert result.error_kind == ErrorKind.NOT_CONFIGURED
+        assert result.error == (
+            "secrets.vaultwarden.runtime_dir must be an absolute, writable "
+            "directory owned by the user running Hermes"
+        )
+        assert sorted(tmp_path.iterdir()) == [elsewhere, explicit]
+        assert not any(elsewhere.iterdir())
+
     @pytest.mark.parametrize(
         ("multiplexed", "marked"),
         [(False, True), (True, True), (False, False)],
@@ -1061,3 +1202,55 @@ class TestDefaultRuntimeDir:
         result = vw.VaultwardenSource().fetch(cfg, home)
         assert result.error_kind == ErrorKind.NOT_CONFIGURED
         assert not legacy.exists()
+
+    @pytest.mark.parametrize("profile", [False, True], ids=["root-home", "profile"])
+    @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
+    def test_fetch_removes_its_state_from_a_user_tmpdir_on_the_volume(
+        self, _find_bw, profile: bool, tmp_path: Path, monkeypatch
+    ) -> None:
+        """A TMPDIR the user set inside the volume held <= 1.1.1's state too
+        and, for a profile, still held 1.1.2's, under the per-home name."""
+        root = tmp_path / "hermes"
+        home = root / "profiles" / "foo" if profile else root
+        user_tmp = root / "tmp"
+        stale = [
+            user_tmp / "hermes-vaultwarden",
+            user_tmp / vw._default_runtime_dirname(home),
+        ]
+        for path in stale:
+            (path / ".bitwarden").mkdir(parents=True)
+            (path / "session").write_text("old-session")
+        fallback = tmp_path / "tmp"
+        fallback.mkdir()
+        monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
+        monkeypatch.setattr(vw.tempfile, "tempdir", str(user_tmp))
+        monkeypatch.setattr(vw, "_TMP_DIR", fallback)
+
+        # No bootstrap credentials: the fetch stops right after the cleanup.
+        result = vw.VaultwardenSource().fetch(
+            {"enabled": True, "item_ids": [TestVaultwardenSource.item_id]}, home
+        )
+
+        assert result.error_kind == ErrorKind.NOT_CONFIGURED
+        assert [path.exists() for path in stale] == [False, False]
+        assert user_tmp.is_dir()
+
+    @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
+    def test_fetch_leaves_a_tmpdir_off_the_volume_alone(
+        self, _find_bw, tmp_path: Path, monkeypatch
+    ) -> None:
+        """Only the persistent volume is cleaned: <= 1.1.1's directory in a
+        task-local TMPDIR is as ephemeral as the one that replaces it."""
+        user_tmp = tmp_path / "user-tmp"
+        legacy = user_tmp / "hermes-vaultwarden"
+        (legacy / ".bitwarden").mkdir(parents=True)
+        monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
+        monkeypatch.setattr(vw.tempfile, "tempdir", str(user_tmp))
+
+        result = vw.VaultwardenSource().fetch(
+            {"enabled": True, "item_ids": [TestVaultwardenSource.item_id]},
+            tmp_path / "hermes",
+        )
+
+        assert result.error_kind == ErrorKind.NOT_CONFIGURED
+        assert (legacy / ".bitwarden").is_dir()
