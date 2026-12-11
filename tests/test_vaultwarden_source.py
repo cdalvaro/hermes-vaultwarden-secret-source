@@ -741,3 +741,99 @@ class TestVaultwardenSource:
         assert context.source is not None
         assert type(context.source).__name__ == "VaultwardenSource"
         assert context.source.name == "vaultwarden"
+
+
+class TestDefaultRuntimeDir:
+    def test_skips_the_hermes_scratch_dir(self, tmp_path: Path, monkeypatch) -> None:
+        """Hermes exports TMPDIR=<home>/cache/scratch, on the persistent volume;
+        a multiplexed gateway keeps its launch home's one while refreshing
+        profiles."""
+        root = tmp_path / "hermes"
+        scratch = root / "cache" / "scratch"
+        scratch.mkdir(parents=True)
+        fallback = tmp_path / "tmp"
+        fallback.mkdir()
+        monkeypatch.setenv("HERMES_SCRATCH_DIR", str(scratch))
+        monkeypatch.setattr(vw.tempfile, "tempdir", str(scratch))
+        monkeypatch.setattr(vw, "_TMP_DIR", fallback)
+        for home in (root, root / "profiles" / "foo"):
+            runtime_dir = vw._runtime_dir({}, home)
+            assert runtime_dir is not None and runtime_dir.parent == fallback
+
+    def test_keeps_a_user_tmpdir_one_dir_per_home(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        user_tmp = tmp_path / "user-tmp"  # e.g. macOS /var/folders/.../T
+        user_tmp.mkdir()
+        monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
+        monkeypatch.setattr(vw.tempfile, "tempdir", str(user_tmp))
+        first = vw._runtime_dir({}, tmp_path / "home-a")
+        again = vw._runtime_dir({"runtime_dir": ""}, tmp_path / "home-a")
+        second = vw._runtime_dir({}, tmp_path / "home-b")
+        assert first == again and first.parent == user_tmp
+        assert first != second  # two profiles never share a bw login
+
+    def test_is_none_when_no_base_qualifies(self, tmp_path: Path, monkeypatch) -> None:
+        home = tmp_path / "home"
+        scratch = home / "cache" / "scratch"
+        scratch.mkdir(parents=True)
+        monkeypatch.setattr(vw.tempfile, "tempdir", str(scratch))
+        monkeypatch.setattr(vw, "_TMP_DIR", tmp_path / "missing")
+        assert vw._runtime_dir({}, home) is None
+
+    def test_explicit_runtime_dir_is_used_verbatim(self, tmp_path: Path) -> None:
+        explicit = tmp_path / "anywhere"
+        assert vw._runtime_dir({"runtime_dir": str(explicit)}, tmp_path) == explicit
+
+    @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
+    @patch.object(vw, "run_secret_cli")
+    def test_fetch_asks_for_runtime_dir_when_no_default_qualifies(
+        self, run_cli, _find_bw, tmp_path: Path, monkeypatch
+    ) -> None:
+        home = tmp_path / "home"
+        scratch = home / "cache" / "scratch"
+        scratch.mkdir(parents=True)
+        monkeypatch.setattr(vw.tempfile, "tempdir", str(scratch))
+        monkeypatch.setattr(vw, "_TMP_DIR", tmp_path / "missing")
+
+        result = vw.VaultwardenSource().fetch(
+            {"enabled": True, "item_ids": [TestVaultwardenSource.item_id]}, home
+        )
+
+        assert result.error_kind == ErrorKind.NOT_CONFIGURED
+        assert result.error == (
+            "No usable ephemeral directory outside the Hermes home; "
+            "set secrets.vaultwarden.runtime_dir"
+        )
+        run_cli.assert_not_called()
+
+    @pytest.mark.parametrize("multiplexed", [False, True])
+    @patch.object(vw, "find_bw", return_value=Path("/usr/local/bin/bw"))
+    def test_fetch_removes_the_legacy_dir_from_the_hermes_volume(
+        self, _find_bw, multiplexed: bool, tmp_path: Path, monkeypatch
+    ) -> None:
+        """<= 1.1.1 kept bw state in $TMPDIR/hermes-vaultwarden, i.e. the
+        scratch dir: the profile's own, or under a multiplexed gateway the
+        launch home's one."""
+        root = tmp_path / "hermes"
+        home = root / "profiles" / "foo" if multiplexed else root
+        scratch = root / "cache" / "scratch"
+        legacy = scratch / "hermes-vaultwarden"
+        (legacy / ".bitwarden").mkdir(parents=True)
+        (legacy / "session").write_text("old-session")
+        user_tmp = tmp_path / "user-tmp"
+        user_tmp.mkdir()
+        monkeypatch.setenv("HERMES_SCRATCH_DIR", str(scratch))
+        monkeypatch.setattr(vw.tempfile, "tempdir", str(user_tmp))
+        cfg = {"enabled": True, "item_ids": [TestVaultwardenSource.item_id]}
+
+        # No bootstrap credentials: the fetch stops right after the cleanup.
+        explicit = vw.VaultwardenSource().fetch(
+            {**cfg, "runtime_dir": str(tmp_path / "explicit")}, home
+        )
+        assert explicit.error_kind == ErrorKind.NOT_CONFIGURED
+        assert legacy.is_dir()  # an explicit runtime_dir leaves it alone
+
+        result = vw.VaultwardenSource().fetch(cfg, home)
+        assert result.error_kind == ErrorKind.NOT_CONFIGURED
+        assert not legacy.exists()

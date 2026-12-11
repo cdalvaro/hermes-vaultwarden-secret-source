@@ -26,3 +26,13 @@ class TestVaultwardenConformance(SecretSourceConformance):
     @pytest.fixture
     def source(self) -> vw.VaultwardenSource:
         return vw.VaultwardenSource()
+
+
+def test_hermes_still_marks_its_scratch_tmpdir() -> None:
+    """The plugin keeps its default runtime dir off the scratch dir named by
+    HERMES_SCRATCH_DIR, an undocumented Hermes internal: pin it here."""
+    hermes_constants = pytest.importorskip("hermes_constants")
+    marker = getattr(hermes_constants, "SCRATCH_DIR_MARKER_ENV", None)
+    if marker is None:
+        pytest.skip("this Hermes does not export a scratch TMPDIR")
+    assert marker == vw._HERMES_SCRATCH_ENV == "HERMES_SCRATCH_DIR"

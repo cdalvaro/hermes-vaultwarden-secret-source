@@ -8,6 +8,7 @@ shared Hermes volume, and is discarded when the container is replaced or resched
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -143,7 +144,12 @@ _PERMANENT_ERRORS = frozenset(
         ErrorKind.AUTH_FAILED,
     }
 )
-_DEFAULT_RUNTIME_DIR = Path(tempfile.gettempdir()) / "hermes-vaultwarden"
+_TMP_DIR = Path("/tmp")
+# Set by Hermes when it exports its own scratch dir (on the persistent volume)
+# as TMPDIR; tests/test_conformance.py pins the name against Hermes.
+_HERMES_SCRATCH_ENV = "HERMES_SCRATCH_DIR"
+# Where <= 1.1.1 kept its state by default: $TMPDIR, i.e. Hermes' scratch dir.
+_LEGACY_RUNTIME_DIRNAME = "hermes-vaultwarden"
 _BOOTSTRAP_ENV_NAMES = frozenset({"BW_CLIENTID", "BW_CLIENTSECRET", "BW_PASSWORD"})
 _HIDDEN_FIELD_TYPE = 1  # bw's `fields[].type`: 0 text, 1 hidden, 2 boolean, 3 linked
 _FILE_SCHEME_PREFIX = "file://"
@@ -257,8 +263,8 @@ class VaultwardenSource(SecretSource):
                 "default": "",
             },
             "runtime_dir": {
-                "description": "Absolute ephemeral directory shared by processes in one container task",
-                "default": str(_DEFAULT_RUNTIME_DIR),
+                "description": "Absolute ephemeral directory shared by processes in one container task; empty picks one outside HERMES_HOME",
+                "default": "",
             },
             "override_existing": {
                 "description": "Vault values overwrite .env/shell values, never the session token",
@@ -327,13 +333,19 @@ class VaultwardenSource(SecretSource):
             result.error_kind = ErrorKind.BINARY_MISSING
             return result
 
-        runtime_dir = _runtime_dir(cfg)
+        runtime_dir = _runtime_dir(cfg, home_path)
         if runtime_dir is None or not _prepare_runtime_dir(runtime_dir):
-            result.error = (
-                "secrets.vaultwarden.runtime_dir must be a writable absolute directory"
-            )
+            if _configured_runtime_dir(cfg):
+                result.error = "secrets.vaultwarden.runtime_dir must be a writable absolute directory"
+            else:
+                result.error = (
+                    "No usable ephemeral directory outside the Hermes home; "
+                    "set secrets.vaultwarden.runtime_dir"
+                )
             result.error_kind = ErrorKind.NOT_CONFIGURED
             return result
+        if not _configured_runtime_dir(cfg):
+            _remove_legacy_runtime_dirs(home_path)
 
         lock_fd = _acquire_runtime_lock(runtime_dir, deadline)
         if lock_fd is None:
@@ -547,10 +559,71 @@ class VaultwardenSource(SecretSource):
         self._bootstrap_env = {}
 
 
-def _runtime_dir(cfg: dict) -> Optional[Path]:
-    value = str((cfg or {}).get("runtime_dir") or _DEFAULT_RUNTIME_DIR).strip()
+def _configured_runtime_dir(cfg: dict) -> str:
+    return str((cfg or {}).get("runtime_dir") or "").strip()
+
+
+def _runtime_dir(cfg: dict, home_path: Path) -> Optional[Path]:
+    value = _configured_runtime_dir(cfg)
+    if not value:
+        return _default_runtime_dir(home_path)
     path = Path(value)
-    return path if path.is_absolute() else None
+    if not path.is_absolute():
+        return None
+    if _on_hermes_volume(path, home_path):
+        logger.warning(
+            "Vaultwarden: secrets.vaultwarden.runtime_dir is on the persistent "
+            "Hermes volume; the bw session will outlive the task"
+        )
+    return path
+
+
+def _on_hermes_volume(path: Path, home_path: Path) -> bool:
+    """Inside the Hermes home, or inside the scratch dir Hermes exported as
+    TMPDIR: a multiplexed gateway keeps its launch home's one while it
+    refreshes other profiles' sources."""
+    avoid = [home_path.resolve()]
+    scratch = os.environ.get(_HERMES_SCRATCH_ENV, "").strip()
+    if scratch:
+        avoid.append(Path(scratch).resolve())
+    resolved = path.resolve()
+    return any(resolved.is_relative_to(volume) for volume in avoid)
+
+
+def _default_runtime_dir(home_path: Path) -> Optional[Path]:
+    """A task-local directory off the Hermes volume, one per home.
+
+    The temp dir alone is not enough: unless the user set TMPDIR, Hermes
+    points it at its scratch dir, on the persistent volume; /tmp is then the
+    fallback. The name carries the home, so two profiles in one container
+    never share a bw login.
+    """
+    name = (
+        "hermes-vaultwarden-"
+        + hashlib.sha256(str(home_path.resolve()).encode()).hexdigest()[:12]
+    )
+    for base in (Path(tempfile.gettempdir()), _TMP_DIR):
+        if (
+            base.is_dir()
+            and os.access(base, os.W_OK | os.X_OK)
+            and not _on_hermes_volume(base, home_path)
+        ):
+            return base / name
+    return None
+
+
+def _remove_legacy_runtime_dirs(home_path: Path) -> None:
+    """Best effort: drop the bw state and session that <= 1.1.1 left on the
+    persistent volume by default, in this home's scratch dir or, under a
+    multiplexed gateway, in the launch home's one."""
+    scratch_dirs = {home_path / "cache" / "scratch"}
+    scratch = os.environ.get(_HERMES_SCRATCH_ENV, "").strip()
+    if scratch:
+        scratch_dirs.add(Path(scratch))
+    for scratch_dir in scratch_dirs:
+        legacy = scratch_dir / _LEGACY_RUNTIME_DIRNAME
+        if legacy.is_dir() and not legacy.is_symlink():
+            shutil.rmtree(legacy, ignore_errors=True)
 
 
 def _runtime_env_for(runtime_dir: Path) -> dict[str, str]:
