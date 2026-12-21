@@ -266,8 +266,8 @@ CI uses is enough (about 5 MB):
 git clone --depth 1 --filter=blob:none --sparse --branch v0.22.7 \
   https://github.com/NousResearch/hermes-agent.git ../hermes-agent
 git -C ../hermes-agent sparse-checkout set --no-cone /agent/secret_sources \
-  /agent/provider_registry.py /hermes_constants.py /utils /tests/__init__.py \
-  /tests/secret_sources
+  /agent/provider_registry.py /hermes_constants.py /pm /utils \
+  /tests/__init__.py /tests/secret_sources
 
 PYTHONPATH="$PWD/../hermes-agent" \
   PYTHONDONTWRITEBYTECODE=1 \

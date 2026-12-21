@@ -79,6 +79,7 @@ jobs:
             agent/secret_sources
             agent/provider_registry.py
             hermes_constants.py
+            pm
             utils
             tests/__init__.py
             tests/secret_sources
